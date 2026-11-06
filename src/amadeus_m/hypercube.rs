@@ -240,12 +240,18 @@ impl HyperCube {
     }
 
     fn em_train_lambdas(&mut self, tokens: &[Token7], ctx_cache: &[Vec<Vec<u128>>]) {
-        // EM com piso mínimo — garante que ordens superiores mantenham peso mínimo
-        // mesmo sendo esparsas. O piso é exponencial decrescente.
+        // EM com normalização por oportunidade e piso Dirichlet — evita o
+        // colapso lambda[0]=1.0 investigado em docs/TODO_lambda.md.
+        // Sem isso, ordens altas são penalizadas duas vezes: (1) só aparecem
+        // em posições i>n, então gamma_sum ganha (L-n) contribuições contra
+        // (L-1) da ordem 1; (2) a atribuição é proporcional ao lambda antigo,
+        // então o passo se auto-reforça a cada fragmento (cláusula) até
+        // convergir para o canto [1, 0, …].
         let order = self.order;
         if order == 0 || tokens.len() < 2 { return; }
 
         let mut gamma_sum = vec![0.0f64; order];
+        let mut opp = vec![0.0f64; order];
         let smooth = 1e-10;
 
         for i in 1..tokens.len() {
@@ -276,6 +282,7 @@ impl HyperCube {
             numerator = numerator.max(smooth);
 
             for n in 0..order {
+                if n < max_n { opp[n] += 1.0; }
                 if probs[n] > 0.0 {
                     let contrib = self.lambda[n] as f64 * probs[n];
                     gamma_sum[n] += contrib / numerator;
@@ -285,18 +292,19 @@ impl HyperCube {
 
         let sum_g: f64 = gamma_sum.iter().sum();
         if sum_g > 0.0 {
-            // λ puramente data-driven. O EM já mede o quanto cada ordem
-            // explica; forçar um prior fixo só reintroduz o viés contra
-            // ordens esparsas. O unigram fica de fora por ser tratado
-            // separado, via `unigram_weight`.
-            let mut total = 0.0f32;
+            // Normaliza por oportunidade (remove o viés (L-n)) e aplica piso
+            // Dirichlet uniforme: nenhum peso zera exatamente. O unigram
+            // fica de fora por ser tratado separado, via `unigram_weight`.
+            const PRIOR: f64 = 0.02;
+            let mut weighted_sum = 0.0f64;
+            let mut weighted = vec![0.0f64; order];
             for n in 0..order {
-                self.lambda[n] = (gamma_sum[n] / sum_g) as f32;
-                total += self.lambda[n];
+                weighted[n] = gamma_sum[n] / opp[n].max(1.0) + PRIOR;
+                weighted_sum += weighted[n];
             }
-            if total > 0.0 {
+            if weighted_sum > 0.0 {
                 for n in 0..order {
-                    self.lambda[n] /= total;
+                    self.lambda[n] = (weighted[n] / weighted_sum) as f32;
                 }
             }
         }
