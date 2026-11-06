@@ -1,229 +1,343 @@
-```
-                      ╔═╗╔╗╔╔═╗╔═╗╔═╗╔╦╗╔═╗╔╗╔
-                      ║ ║║║║║ ║║ ║╚═╗ ║║║║║║║║
-                      ╚═╝╝╚╝╚═╝╚═╝╚═╝═╩╝╚═╝╝╚╝
-            CPU-first LLM inference engine • Mizu OS Project
-```
+# AMADEUS — README unificado (atualizado em 2026-11-05)
 
-Amadeus é um motor de inferência **100% Rust**, CPU-only, que carrega modelos GGUF reais **e** implementa uma gramática tabular experimental sobre sequências morfológicas — o **AMADEUS-M**.
+> Documentação consolidada: todos os `.md` do repositório foram unificados neste
+> arquivo. O texto histórico foi reescrito para refletir o código atual; onde um
+> número antigo ainda é citado, ele é marcado como histórico.
 
-> **Antes de usar: leia [ESTADO_REAL.md](ESTADO_REAL.md).** O caminho de
-> execução que funciona é o pipeline de gramática: `train_wikipedia` gera o
-> modelo e `benchmark_wikipedia` o avalia. O documento traz as medições, os
-> custos de memória e as lacunas conhecidas.
+## 1. Visão geral
 
----
+Amadeus é um motor de inferência **100% Rust, CPU-only**, com duas camadas:
 
-## Duas Almas
+- **Caminho que funciona (AMADEUS-M):** compilador morfológico + gramática
+  tabular (CUBO + T2/T3 + SNN) sobre sequências numéricas `Token7`. Não é rede
+  neural tradicional, não usa retropropagação.
+- **Código de transformer:** presente em `src/model/`, `src/layers/`,
+  `src/sampler/`, `src/tokenizer/`, `src/quant/`, `src/main.rs`, mas **órfão** —
+  não há binário que o exercite. Números comparativos de custo estão na seção 10.
 
-### AMADEUS-M (morfológico) — `cargo run --release --bin train_wikipedia`
+Pipeline do AMADEUS-M:
 
-Opera exclusivamente sobre números. Nenhum texto entra no modelo. O **Compilador Morfológico** traduz texto ↔ `Token7` (8 campos inteiros) e o modelo aprende padrões nessas sequências numéricas. Não é uma rede neural. Não usa retropropagação.
-
-```
-texto → compilador → Vec<Token7> → assign_dependencies() →
-  ├─ GRAPH: random indexing (u32 semântico)
-  ├─ CUBO 7D: contexto multidimensional → prediz próximo lex
+```text
+texto → Compiler → Vec<Token7> → assign_dependencies() →
+  ├─ GRAPH: random indexing (u32) + assinatura semântica
+  ├─ CUBO: contexto multidimensional → prediz próximo lex
   ├─ T2 multi-hop: head + avô → MORPH + STYLE
   └─ T3 cascata: 5 níveis de fallback → confirma lexical
 ```
 
----
+O único caminho de execução validado hoje:
 
-## Amadeus-M: Arquitetura
+```bash
+cargo run --release --bin train_wikipedia      # gera o modelo
+cargo run --release --bin benchmark_wikipedia  # avalia
+```
 
-### Compilador Morfológico (`compiler.rs`)
+## 2. Token7 — representação atual
 
-Carrega léxico estruturado de `underworld/lingua/raizes/*.txt`. Cada palavra portuguesa mapeia para um `Token7` com 8 campos:
+`Token7` tem **10 campos, `#[repr(C)]`, 20 bytes** (antes: 8 campos, 32 bytes na
+serialização plana — texto antigo, superado).
 
-| Campo | Tipo | Bits | Função |
-|-------|------|------|--------|
-| `lex` | u32 | 32 | ID da raiz lexical |
-| `morph` | u16 | 16 | Classe(3) + gênero(1) + número(1) + tempo(3) + pessoa(3) |
-| `syn_off` | i16 | 16 | Deslocamento negativo para o head (0=root) |
-| `syn_func` | u8 | 8 | Função sintática: sujeito(0), OD(1), OI(2), ADV(3), root(4), ADN(5), PREP(6), pred(7) |
-| `orth` | u8 | 8 | Ortografia |
-| `punct` | u8 | 8 | Pontuação associada |
-| `style` | u16 | 16 | Estilo/afeto (modulado pelo Collatz) |
-| `graph` | u32 | 32 | Embedding semântico (random indexing) |
+```rust
+pub struct Token7 {
+    pub lex:      u32, // ID da raiz lexical
+    pub graph:    u32, // embedding/assinatura semântica (random indexing)
+    pub morph:    u16, // bitfield morfológico (ver abaixo)
+    pub syn_off:  i16, // deslocamento para o head (0 = raiz)
+    pub style:    u16, // registro + figuras de linguagem (bits 3–7)
+    pub semantic: u16, // assinatura semântica compacta (semantics.rs)
+    pub syn_func: u8,  // função sintática (0–15)
+    pub orth:     u8,  // fonologia ortográfica (ver abaixo)
+    pub punct:    u8,  // pontuação
+    pub phonetic: u8,  // classe fonética (phonetics.rs)
+}
+```
 
-### Grammar Tabular de 3 Níveis (`TripleGrammar`)
+- `to_flat` / `from_flat` / `flatten_all` / `unflatten_all`: serialização de
+  10×`u32` por token; `from_flat` genérico aceita também o formato antigo de
+  8×`u32` (ângulo `graph` em `flat[7]`, `phonetic`/`semantic` zerados).
+- Formatos externos: GGUF blob v2 continua válido. `.cuboshard` agora é **v3**
+  (candidato quantizado em 6 B); arquivos **v2 continuam sendo lidos** e são
+  convertidos na abertura. O `ShardStore`/`Candidate` guarda
+  `(lex: u32, cnt: u16)`, não o `Token7` inteiro.
+
+### Bitfield `morph` (u16)
+
+```text
+bits 0–2:   class   0=SUBST 1=VERBO 2=ADJ 3=ART 4=PREP 5=PONT 6=OUTRO
+bit  3:     gender  0=M 1=F
+bit  4:     number  0=singular 1=plural
+bits 5–7:   tense   0=presente 1=imperfeito 2=futuro 3=pretérito 4=infinitivo
+bits 8–10:  person  0=1ª 1=2ª 2=3ª
+bits 11–14: subtype (refinamento das 10 classes gramaticais)
+bit  15:    livre
+```
+
+`SUBTYPE_*`: `NENHUM=0, PRONOME=1, NUMERAL=2, ADVERBIO=3, CONJUNCAO=4,
+INTERJEICAO=5, CRASE=6, CLITICO=7`.
+
+### Funções sintáticas (`syn_func`, 0–15, cabem nos 4 bits do packing)
+
+```text
+0 SUJEITO, 1 OD, 2 OI, 3 ADV, 4 ROOT, 5 ADN, 6 PREP, 7 PRED,
+8 PRON, 9 CONJ, 10 VOCATIVO, 11 CRASE, 12 COMPLEMENTO_NOMINAL,
+13 AGENTE_PASSIVA, 14 APOSTO, 15 CLITICO
+```
+
+`SYN_ROOT=4`, `SYN_SUJEITO=0`, `SYN_OD=1`, `SYN_OI=2`, `SYN_ADV=3`,
+`SYN_ADN=5`, `SYN_PREP=6`, `SYN_PRED=7`, `SYN_PRON=8`, `SYN_CONJ=9`,
+`SYN_VOCATIVO=10`, `SYN_CRASE=11`, `SYN_COMPLEMENTO_NOMINAL=12`,
+`SYN_AGENTE_PASSIVA=13`, `SYN_APOSTO=14`, `SYN_CLITICO=15`.
+
+### Campo `orth` (u8)
+
+```text
+bits 0–1: capitalização (1 inicial maiúscula, 2 = tudo maiúsculo)
+bits 2–3: tonicidade (0 oxítona, 1 paroxítona, 2 proparoxítona, 3 monossílabo)
+bits 4–5: nº de sílabas (0 = 1, 1 = 2, 2 = 3, 3 = 4+)
+bits 6–7: encontro vocálico (ditongo / tritongo / hiato / nenhum)
+```
+
+### Campo `phonetic` (u8)
+
+```text
+bits 0–2: classe do 1º fonema | bits 3–5: classe do 2º fonema
+bit 6: nasal (m/n) | bit 7: dígrafo (ch, lh, nh, qu, gu, sc)
+classes: 0 vazio/h, 1 vogal, 2 oclusiva, 3 fricativa, 4 nasal, 5 líquida, 6 palatal
+```
+
+Implementado em `phonetics.rs::fonetica_u8` (sem rigor IPA de propósito —
+código de contexto para o CUBO). `fonetica_u16` existe só como referência.
+
+### Campo `semantic` (u16)
+
+```text
+bits 0–6: relações presentes (1 por tipo, na ordem de Relacao)
+bits 7–9: nº de sentidos (0=1, 1=2, 2=3, 3=4+)
+bits 10–13: contagem de vizinhos (≤15)
+bits 14–15: polaridade conotativa (1 positiva, 2 negativa, 3 desconhecida)
+```
+
+Implementado em `semantics.rs::semantica_u16`.
+
+## 3. Packing do CUBO (`pack8d`, u128)
+
+```text
+LEX_HASH(16) | MORPH(16) | SYN_BIN(4) | SYN_FUNC(4) | PUNCT(4) |
+STYLE(8) | CLAUSE(4) | ORTH(8) || GRAPH(32) | PHONETIC(8) | SEMANTIC(16) | livre(8)
+```
+
+- `LEX_HASH = (lex ^ (lex >> 16)) & 0xFFFF` (16 bits).
+- `SYN_BIN` (4 bits): `syn_off` categorizado em 5 faixas.
+- `PHONETIC` em bits 96–103, `SEMANTIC` em 104–119. **O tamanho da chave não
+  mudou (128 bits)** — a especificidade aumentou dentro do espaço livre que já
+  existia (a AVX2 aguenta o cálculo sem estourar cache; o custo real é apenas
+  mais contextos distintos na tabela).
+
+## 4. Compiler (`compiler.rs`)
+
+- Entrada: texto → `Vec<Token7>`; saída: `decompile()` reproduz o texto.
+- **Decisão de design:** `lex` = raiz (não a forma); formas da mesma raiz
+  compartilham `lex`, e o `morph` distingue a flexão.
+- **Decomposição:** só aceita `prefixo + raiz + sufixo` se a raiz for conhecida
+  (inventário ou variação); senão, a palavra inteira vira raiz opaca.
+- **Invariante de descompilação:** `(id, morph)` → exatamente uma forma
+  superficial. Colisão => a palavra vira sua própria raiz (separa `o`/`e`,
+  `do`/`de`, `ele`/`ela`, etc.).
+- `classify_root` / `guess_class`: classes fechadas (pronome, numeral,
+  advérbio, conjugação, interjeição, crase) por lista; demais por terminação.
+- Hifenizados (`guarda-chuva`, `e-mail`, `levantou-se`) são **um token**; o
+  em-dash é descompilado com espaço precedente.
+- Persistência: `save_state`/`load_state` com bloco `verb_inf_ending` ao final
+  (arquivos antigos sem o bloco continuam carregando).
+- `underworld/` **não existe** no repo: `Compiler::new("underworld")` carrega
+  só pontuação; as raízes vêm do inventário embutido.
+
+Inventário embutido atual (`morph_vocab.rs`, contagem direta do fonte):
+**84 prefixos, 217 sufixos, 521 raízes** no fonte (o `mede_compiler` historicamente
+reportou 82/180/429 — número antigo, ver histórico).
+Cobertura atual no corpus embutido: 38,7% inventário, 43,7% opaca
+(medido em 2026-11-05, seção 10.1).
+
+## 5. Vocabulário morfológico (`morph_vocab.rs`)
+
+- `AffixVocabulary::split` exige `n ≥ 5`, afixos de até 8 letras, raiz ≥ 3 letras;
+  sufixo de 1 letra só `a/o/e/s`.
+- Sufixos verbais cobrem presente, imperfeito, mais-que-perfeito, condicional e
+  futuro, mais particípio/gerúndio (`ando/endo/indo/ado/ido`).
+- Embedding morfológico: `palavra = XOR(prefixo, raiz, sufixo)` com hash FNV,
+  para similaridade entre formas da mesma raiz.
+
+## 6. Sintaxe (`syntax.rs`, `syntax_ast.rs`)
+
+- `assign_dependencies`: raiz = primeiro verbo (ou token 0).
+- Substantivos: aposto (após vírgula, emendado), sujeito vs. OD/OI por posição
+  e preposição, complemento nominal.
+- **Agente da passiva:** padrão estrutural verbo + preposição + substantivo →
+  `SYN_AGENTE_PASSIVA` (heurística sem acesso à grafia `por` nesta camada).
+- **Colocação pronominal:**
+  - pronome adjacente ao verbo raiz → `SYN_CLITICO` (próclise à esquerda,
+    ênclise à direita);
+  - token hifenizado com clítico (`levantar-me-ei`) → `SUBTYPE_CLITICO` no
+    `morph` do token verbal (a mesóclise exige lexema/grafia, por isso o
+    subtipo e não um `syn_func` separado).
+- `build_ast`: orações `Coordinated`/`Subordinated`; `syn_name` cobre 0–15.
+
+## 7. Semântica (`semantics.rs`)
+
+- Paredeclarativa pequena: relações (sinônimo, antônimo, homônimo, parônimo,
+  polissemia, denotação, conotação) entre palavras conhecidas.
+- `assinatura_semantica(word) -> u32`: FNV-1a dos vizinhos rotacionado pela
+  tag da relação; antônimos compartilham menos bits que sinônimos.
+- Figuras de linguagem: bits 3–7 de `style` (`METAFORA=1<<3 … ANTITESE=1<<7`);
+  `figura_lexical` marca potencial lexical, e a detecção de antítese ocorre em
+  janela de 6 tokens no `compile()`.
+- `Compiler::graph_for` faz XOR da assinatura semântica sobre o `graph`.
+
+## 8. Hipercubo e tabelas de contexto
+
+- `HyperCube` (`hypercube.rs`): contexto → distribuição do próximo `lex`
+  (interpolação Jelinek-Mercer sobre ordens, `sample_lex`,
+  `sample_lex_modulated` com spread por Hamming do `graph`).
+- `CtxTable` (`ctx_table.rs`): **dois níveis** — índice quente `u32` (~4 B/bucket,
+  sondagem linear, carga ~2/3–3/4) + arena fria de
+  `Candidate { lex: u32, cnt: u16 }` (**6 B**, `repr(C, packed)`). A contagem é
+  log-quantizada (`q = round(ln(1+c)·4096)`), com erro relativo ~1/4096.
+  Substitui o antigo `FxHashMap<CtxKey, Vec<(u32, f32)>>` (182 B/entrada).
+- `ShardStore` (`.cuboshard` v3, lê v2): um arquivo por flush, índice
+  contexto→offset em RAM, registros via mmap. Em v3 os candidatos são lidos
+  direto do mmap (6 B); v2 é convertido para um buffer interno por shard.
+  `shard_parity` e `shard_generation` garantem saída idêntica RAM vs. disco.
+
+Diagramas (tokenização de bits, memória, geração e UML), em SVG/PNG e Mermaid:
+[`docs/DIAGRAMAS.md`](docs/DIAGRAMAS.md).
+
+## 9. Tabelas de gramática (Tripla)
 
 | Tabela | Entrada | Saída | O que aprende |
-|--------|---------|-------|---------------|
-| **CUBO 7D** | `histórico[LEX_HASH\|MORPH\|SYN_BIN\|SYN_FUNC\|PUNCT\|STYLE\|CLAUSE]` | `lex_t` | Contexto multidimensional → próxima palavra |
-| **T2** | `(head.morph, head.style, curr_class)` | `curr_morph, curr_style` | Propagação de concordância (head imediato) |
-| **T2+** | `(avo.morph, avo.style, curr_class)` | `curr_morph, curr_style` | Propagação multi-hop via avô (0.4 avô + 0.6 head) |
-| **T3** | `(morph, syn_func, style)` → `(class, style)` → `class` | `lex_t` | Seleção lexical com 5 níveis de fallback |
+|---|---|---|---|
+| CUBO | histórico empacotado (u128) | `lex` | contexto multidimensional → próxima palavra |
+| T2 | `(head.morph, head.style, curr_class)` | `morph, style` | concordância com head |
+| T2+ | `(avô.morph, avô.style, curr_class)` | `morph, style` | concordância a 2 saltos (0.4 avô + 0.6 head) |
+| T3 | `(morph, syn_func, style)` → `class` → `lex` | `lex` | seleção lexical, 5 níveis de fallback |
 
-Todas as tabelas são `HashMap` de contagens — sem redes neurais, sem backpropagation.
+Outros componentes: `SNN` (spiking 7 outputs POS + STDP, ~82,8% top-1
+histórico), `EmbeddingCompressor` (4096D → GRAPH 32-bit), `DualGgufLoader`,
+`ConsciousnessState`, `CollatzOscillator` (seed 27, par=originalista,
+ímpar=vanguardista), `PedagogicalLoop` + comando `/porque`, `Teacher`,
+`Agnes` (LLM pedagoga via API), `Constitution`, `Friction`, `SyntaxAST`,
+`hierarchical` (4 CUBOs oração/sentença/parágrafo/texto), `pcfg`,
+`hmm`, `rhetoric`, `underworld`, `multicode`, `habit`, `recall`,
+`sediment`, `self_play`, `intent`, `affect`, `synthesis`, `model`.
 
-### GRAPH Embedding
+## 10. Medições (honestas, medido no código)
 
-Cada token recebe um `u32` via random indexing: XOR com rotação à direita dos vizinhos dentro de uma janela de 3. Similaridade semântica = `1 - Hamming(graph_a ^ graph_b) / 32`. Durante a amostragem no CUBO, o top-20 da distribuição tem massa espalhada entre pares com similaridade > 0.5 (alpha=0.15).
+### 10.1 Harness do compilador (`mede_compiler`, `harness_medicao`)
 
-### Componentes
+- **Round-trip: 100% sentenças e 100% tokens** (corpus embutido de 52 sentenças,
+  corpus externo de 20 e figurativo de 9).
+- Origem da raiz no corpus embutido: ~7,6% exata, ~10,1% variante, ~29,0%
+  inventário, 43,7% opaca — é a principal alavanca de cobertura atual.
+- Identidade: 238 formas distintas → 210 lex distintos (≈11,8% de redução).
 
-| Módulo | Arquivo | Função |
-|--------|---------|--------|
-| `Compiler` | `compiler.rs` | Mapeia texto ↔ Token7 + sintaxe + graph |
-| `SyntaxAnalyzer` | `syntax.rs` | Atribui função sintática (assign_dependencies) |
-| `HyperCube` | `hypercube.rs` | 7D context packing + interpolação Jelinek-Mercer |
-| `TripleGrammar` | `triple_grammar.rs` | CUBO + T2 multi-hop + T3 cascata + clause stack |
-| `SpikingNetwork` | `snn.rs` | Rede neural spiking (T3 alternativo, 16 timesteps LIF) |
-| `EmbeddingCompressor` | `embedding_compressor.rs` | LLM embeddings (4096D) → GRAPH 32-bit |
-| `DualGgufLoader` | `dual_loader.rs` | mmap dual-GGUF (grammar + modelo comercial) |
-| `ConsciousnessState` | `consciousness.rs` | Soma, Foco, Collatz, Temperamento |
-| `CollatzOscillator` | `collatz.rs` | Oscilador Collatz (seed=27) |
-| `PedagogicalLoop` | `pedagogy.rs` | Ciclo: treinar → gerar → reforçar + /porque |
-| `Teacher` | `teacher.rs` | Feedback afetivo como reforço |
-| `Agnes` | `agnes.rs` | LLM pedagoga via API |
-| `Constitution` | `constitution.rs` | 3 regras + 2 emendas mutáveis |
-| `Friction` | `friction.rs` | Análise de fricção cognitiva |
-| `SyntaxAST` | `syntax_ast.rs` | AST builder + clause stack |
+### 10.2 Hipercubo vs. transformer (custo, não qualidade)
 
-### Treinamento
+Mesmo hardware (4 cores, i5 540, 5,7 GB RAM), 500 tokens, pesos aleatórios:
 
-```
-                  ┌─ PCFG (~9K tokens/iteração, concordância forçada)
-Treinamento ──────┼─ Underworld (~73K tokens de 208 arquivos .md)
-                  └─ Compilador morfológico (10.114 entradas)
-```
+| | tok/s | CPU | uso | tok/s por core | RAM |
+|---|---|---|---|---|---|
+| Hipercubo (4,64M contextos) | 65,2 | 7,66 s | 100% | 16,3 | 298 MB |
+| Transformer (4 cores) | 31,6 | 33,08 s | 209% | 7,9 | 152 MB |
+| Transformer (1 core) | 22,6 | 21,97 s | 99% | 5,7 | 152 MB |
 
-**NENHUM TEXTO entra no modelo.** A gramática só vê `Vec<Token7>`. O treino roda em ~30s CPU.
+Leitura: transformer ganha em RAM; hipercubo ganha 2× em tok/s por core e usa
+metade da CPU. Nenhuma comparação de qualidade foi feita (transformer não
+treinado neste repo). Gargalo do transformer = embedding quadrático
+(2 × vocab × embd); gargalo do hipercubo = explosão combinatória de
+contextos (≈7,67M no modelo completo original, deserialização `HashMap`
+= 3,6 GB → 1,0 GB com sharding).
 
-### Como usar
+### 10.3 Chave canônica
 
-```bash
-# Compilação otimizada
-RUSTFLAGS="-C target-cpu=native" cargo build --release
+Zero colisões reais em 2.067.373 contextos distintos; “39% de colisão” ingênua
+é duplicata no dado (o compilador dá id por posição de frase), e somar
+contagens é o comportamento correto de uma tabela de frequência.
 
-# Treina o modelo a partir do corpus Wikipédia
-cargo run --release --bin train_wikipedia
-
-# Avalia o modelo treinado (gera texto, mede qualidade e tempo)
-cargo run --release --bin benchmark_wikipedia
-
-# Treino iterativo de morfologia
-cargo run --release --bin train_iterative
-
-# Inspeção: decompõe uma frase em tokens
-cargo run --release --bin test_compiler
-
-# Lista modelos .gguf disponíveis no Ollama
-cargo run --release --bin ollama_ls
-
-# Agnes (LLM pedagoga — requer API key externa)
-cargo run --release --bin agnes_train
-```
-
-### Testes
+## 11. Treinamento e binários
 
 ```bash
-cargo test --release                                    # todos
-cargo test --release --test gguf_characterization       # formato do artefato
-cargo test --release --test gguf_roundtrip              # save → load
-cargo test --release --test shard_parity                # conteúdo do shard
-cargo test --release --test shard_generation            # geração RAM vs disco
+cargo run --release --bin train_wikipedia -- <args>   # corpus Wikipédia
+cargo run --release --bin benchmark_wikipedia        # avalia
+cargo run --release --bin train_iterative            # treino iterativo
+cargo run --release --bin test_compiler              # decompõe frase em Token7
+cargo run --release --bin ollama_ls                  # modelos .gguf do Ollama
+cargo run --release --bin agnes_train                # LLM pedagoga (API key)
+cargo run --release --bin harness_medicao            # afinidade, RAM/disco, sondas
+cargo run --release --bin mede_compiler              # origem/raiz, round-trip, vizinhança
+cargo run --release --bin mede_cubo                  # custo do CUBO
+cargo run --release --bin baseline_transformer       # custo transformer (baseline)
+cargo run --release --bin controle_ngram             # controle n-gram
+cargo run --release --bin diagnose_chave             # diagnóstico da chave canônica
 ```
 
-### Estado atual (v5.1 — léxico 10K+)
-
-```
-CUBO:  174.920 contextos de 7 dimensões
-T2:        808 padrões de concordância (head)
-T2+:       377 padrões (multi-hop, avô)
-T3:        485 entradas lexicais
-GRAPH:   1.682 embeddings u32
-Compiler: 10.114 entradas no léxico
-Underworld: 74.586 tokens (223+ arquivos)
-Inferência: ~400 tok/s (CPU single-core)
-Arquivo: ~7MB (grammar) + 66KB (compiler)
+```bash
+cargo test --release
+cargo test --release --test gguf_characterization
+cargo test --release --test gguf_roundtrip
+cargo test --release --test shard_parity
+cargo test --release --test shard_generation
 ```
 
-### SNN — Rede Neural Spiking
+Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológico.
+**Nenhum texto entra no modelo** — a gramática só vê `Vec<Token7>`.
 
-Substituto bio-inspirado da cascata T3. 30 input → 263 hidden → N output, 16 timesteps LIF.
+## 12. Lacunas conhecidas
 
-```
-Input: morph(7) + gender(2) + number(2) + tense(5) + person(3) + style(3) + syn_func(8) = 30
-Hidden: 7×classe + 256×T3 keys = 263
-Output: 1 neurônio por lex_id
-Scoring: potencial membrana acumulado + spikes × 2
-```
+| Lacuna | Impacto | Onde |
+|---|---|---|
+| Transformer órfão | ~1,3 mil linhas sem binário | `src/model/`, `src/layers/`, `src/sampler/`, `src/tokenizer/`, `src/quant/`, `src/main.rs` |
+| `main.rs` não tokeniza prompt | prompt vira byte cru | `src/main.rs` |
+| Corpus Underworld vazio | compilador sem raízes externas | `training/empty_underworld/` |
+| Regência exata | heuristicamente estrutural hoje | `syntax.rs` (pretende tabela lexical) |
+| Agente da passiva com grafia `por` | heurística verbo+prep+nome | `syntax.rs` |
+| Mesóclise completa | só marca o subtipo; não gera nova forma | `compiler.rs::subtype_of` |
+| Inventário menor que o uso real | 43,7% opacos no corpus embutido (2026-11-05) | `morph_vocab.rs` |
+| Spill só após pico de RAM | OOM com 2 processos simultâneos | `shard.rs` |
 
-Detalhes em `ARCHITECTURE_SNN.md`.
+## 13. Histórico (resumo, sem repetir os textos antigos)
 
-### Pipeline Híbrido (LLM + Amadeus)
+- **v5.1:** léxico ~10K, CUBO 174K contextos, T2/T3, GRAPH, inferência ~400
+  tok/s, arquivo ~7 MB.
+- **v6 / v6.3:** HMM + corpus misto Wikipédia/narrativo (510.291 tokens),
+  SNN 7 outputs (82,8% top-1), GRAPH PPMI, CUBO hierárquico 4 níveis, HMM
+  balanceado, early stopping. Números da época em `ARCHITECTURE.md` (v6.3).
+- **2026-09-12 a 2026-09-14:** benchmarks históricos (ver seções arquivadas).
+- **2026-09-28:** remoção do caminho transformer (pesos aleatórios +
+  não-conversa), sharding (3,6 GB → 1,0 GB), correção de não-determinismo na
+  amostragem (ordenação por lexema), 19 testes de artefato adicionados.
+- **Outubro–Novembro de 2026:** `CtxTable` dois níveis, `semantics.rs`
+  (relações + figuras), `phonetics.rs`, `phonetic: u8` + `semantic: u16` no
+  `Token7` (20 B), packing u128 com `phonetic`/`semantic` nos bits livres,
+  `SYN_CLITICO=15` e `SUBTYPE_CLITICO=7`, compilador unificado
+  (`train_wikipedia`/`train_iterative` sem `SimpleCompiler` local).
 
-Mapear embeddings de modelos comerciais (Llama, Qwen, Phi) para o GRAPH 32-bit:
+## 14. Estrutura de diretórios
 
-```
-LLM GGUF (4096D F16) → EmbeddingCompressor → 32-bit GRAPH
-                         ↓
-                   interpolate_graphs(legacy, llm, 0.6)
-                         ↓
-                   HyperCube modulation (Hamming spread)
-```
-
-Detalhes em `ARCHITECTURE_HYBRID.md`.
-
-### Oscilador Collatz
-
-```
-Sequência: se n é par → n/2 (colapso)
-           se n é ímpar → 3n+1 (expansão)
-```
-
-| n | Modo | Exploração | Temperatura | Comportamento |
-|---|------|-----------|-------------|---------------|
-| **Par** | **Originalista** | reduzida (~0.5×) | baixa (~0.8×) | Conservador, segue o aprendido |
-| **Ímpar** | **Vanguardista** | aumentada (~2.5×) | alta (~2.2×) | Criativo, explora novas combinações |
-
-Seed padrão: 27. A cada token gerado, Collatz avança um passo.
-
-### Comando `/porque`
-
-Após uma resposta, digite `/porque` para ver o rastro de decisão token por token:
-
-```
-─── /porque — Rastro de Decisão ───
-  [ 0] n=  41 VANG T=1.34 E=0.10 → consciencios (pos=2, bits=0x100090)
-  [ 1] n= 124 ORIG T=1.34 E=0.03 → fogas (pos=2, bits=0x1000A0)
-  ...
-  Resumo: 18 Originalista / 14 Vanguardista / 32 passos
+```text
+underworld/                  # (não existe no repo; carregado se presente)
+  lingua/raizes/             # CSV: substantivos, verbos, adjetivos, …
+  lingua/morfologia/         # flexoes, sufixos, composicao
+  lingua/sintaxe/            # termos, acessorios, oracoes, relacoes
+src/amadeus_m/               # AMADEUS-M (compiler, token7, hypercube, …)
+src/bin/                     # binários (ver seção 11)
+src/model/, src/layers/, src/sampler/, src/tokenizer/, src/quant/
+tests/                       # gguf_*, shard_*, chave_canonica, grammar_load
 ```
 
-### Estrutura de diretórios
-
-```
-underworld/
-  lingua/
-    raizes/           # 9 CSV: substantivos, verbos, adjetivos, advérbios...
-    morfologia/       # flexoes.txt, sufixos.txt, composicao.txt
-    sintaxe/          # termos.txt, acessorios.txt, oracoes.txt, relacoes.txt
-  arte/               # poesia, música, pintura, historias
-  dialogos/           # conhecimento, poéticos, filosofia...
-  conhecimento/       # história, energia, astronomia, matemática...
-  tecnologia/         # computadores, dados, IA...
-  filosofia/          # ser, tempo, sentido, ética...
-  pessoas/            # família, trabalho, culturas, lugares...
-  livro/              # volume_I..X (gerado por gerar_livro.py)
-  gerado/             # conhecimento + tecnologia (gerado por expandir_lexico.py)
-```
-
-### Dependências
-
-| Crate | Uso |
-|-------|-----|
-| `fastrand` | RNG |
-| `unicode-segmentation` | Tokenizer |
-
-### Licença
+## 15. Licença
 
 MIT — faz o que quiser.
 
-```
+```text
      🦀  +  🧮  +  ☕  =  🤖  (só números, zero texto)
 ```
 
