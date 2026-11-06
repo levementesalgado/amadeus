@@ -1,6 +1,6 @@
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
+use amadeus::amadeus_m::compiler::Compiler;
 use amadeus::amadeus_m::token7::Token7;
-use amadeus::amadeus_m::hmm::{HmmPosTagger, TAG_SUBST, TAG_VERBO, TAG_ADJ, TAG_ART, TAG_ADV, TAG_PREP, TAG_CONJ, TAG_PONT};
 use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
 use std::collections::HashMap;
 use std::fs;
@@ -125,200 +125,9 @@ fn is_portuguese(text: &str) -> bool {
     tem_palavras_unicas || (tem_acentos && pt_pct > 0.02)
 }
 
-/// Compilador simplificado que aprende vocabulário diretamente do texto
-/// Usa HMM para classificação automática de palavras
-struct SimpleCompiler {
-    lexicon: HashMap<String, (u32, u16, u8, u16)>, // word -> (id, morph, class, style)
-    roots: Vec<String>,
-    next_id: u32,
-    hmm: HmmPosTagger,
-}
-
-impl SimpleCompiler {
-    fn new() -> Self {
-        let mut c = Self {
-            lexicon: HashMap::new(),
-            roots: vec![String::new()],
-            next_id: 1,
-            hmm: HmmPosTagger::new(),
-        };
-
-        // Adicionar pontuação (class 6 = PONTUACAO)
-        for p in &[",", ".", "!", "?", ";", ":", "—", "-", "\"", "(", ")", "..."] {
-            let morph = 6u16; // PONTUACAO
-            c.lexicon.insert(p.to_string(), (0, morph, 6, 0));
-        }
-
-        c
-    }
-
-    /// Tokenizar texto bruto em sentenças de palavras
-    fn tokenize_sentences(text: &str) -> Vec<Vec<String>> {
-        text.split(|c| c == '.' || c == '!' || c == '?')
-            .filter(|s| s.trim().len() > 10)
-            .map(|sent| {
-                sent.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == ':' || c == '(' || c == ')')
-                    .filter(|w| !w.trim().is_empty())
-                    .map(|w| w.to_lowercase())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|words| words.len() >= 2)
-            .collect()
-    }
-
-    /// Treinar o HMM com texto bruto
-    fn train_hmm(&mut self, text: &str) {
-        println!("  Tokenizando para HMM...");
-        let sentences = Self::tokenize_sentences(text);
-        println!("  {} sentenças para treinar HMM", sentences.len());
-
-        self.hmm.train(&sentences);
-
-        let stats = self.hmm.stats();
-        println!("  HMM treinado:");
-        let tag_names = ["SUBST", "VERBO", "ADJ", "ART", "ADV", "PREP", "CONJ", "PONT"];
-        for (i, name) in tag_names.iter().enumerate() {
-            println!("    {}: {:.1}% prior, {} palavras",
-                name, stats.prior[i] * 100.0, stats.word_counts[i]);
-        }
-
-        // Mostrar top 3 palavras por tag
-        let top = self.hmm.top_words_per_tag(3);
-        for (i, name) in tag_names.iter().enumerate() {
-            let words: Vec<&str> = top[i].iter().map(|(w, _)| w.as_str()).collect();
-            if !words.is_empty() {
-                println!("    {} top: {}", name, words.join(", "));
-            }
-        }
-    }
-
-    /// Compilar texto usando HMM para classificação
-    fn compile(&mut self, text: &str) -> Vec<Token7> {
-        let mut tokens = Vec::new();
-        let words: Vec<String> = text.split(|c: char| c.is_whitespace() || c == ',' || c == '.' || c == '!' || c == '?' || c == ';' || c == ':')
-            .filter(|w| !w.trim().is_empty())
-            .map(|w| w.to_lowercase())
-            .collect();
-
-        if words.is_empty() { return tokens; }
-
-        // Usar HMM para taggear a frase inteira
-        let tags = self.hmm.viterbi(&words);
-
-        for (i, w) in words.iter().enumerate() {
-            // Verificar se já está no léxico
-            if let Some(&(id, morph, _class, style)) = self.lexicon.get(w) {
-                tokens.push(Token7::new(id, morph).with_style(style));
-                continue;
-            }
-
-            // HMM classificou esta palavra
-            let tag = tags[i];
-            let (id, morph, class, style) = self.register_word(w, tag);
-            tokens.push(Token7::new(id, morph).with_style(style));
-        }
-
-        tokens
-    }
-
-    /// Registrar palavra no léxico com a classe dada pelo HMM
-    fn register_word(&mut self, word: &str, tag: usize) -> (u32, u16, u8, u16) {
-        let id = self.next_id;
-        self.next_id += 1;
-
-        if id as usize >= self.roots.len() {
-            self.roots.resize(id as usize + 1, String::new());
-        }
-        self.roots[id as usize] = word.to_string();
-
-        // Mapear tag HMM para classe Amadeus
-        let (class, morph_bits) = match tag {
-            TAG_SUBST => (0, (id as u16).wrapping_mul(0x9E37) & 0x00FF),
-            TAG_VERBO => (1, 0b0000_1000u16),
-            TAG_ADJ => (2, 0b0000_0100u16),
-            TAG_ART => (3, 0b0100_0000u16),
-            TAG_ADV => (4, 0b0000_0010u16),
-            TAG_PREP => (5, 0b0000_0011u16),
-            TAG_CONJ => (5, 0b0000_1100u16),
-            TAG_PONT => (6, 0u16),
-            _ => (0, (id as u16).wrapping_mul(0x9E37) & 0x00FF),
-        };
-
-        let style = classify_style(word, class);
-        self.lexicon.insert(word.to_string(), (id, morph_bits | (class as u16), class, style));
-        (id, morph_bits | (class as u16), class, style)
-    }
-}
-
-/// Classificar estilo de uma palavra: 0=neutro, 1=formal, 2=informal
-/// Baseado em: comprimento, padrões, sufixos, domínio
-fn classify_style(word: &str, class: u8) -> u16 {
-    let w = word.to_lowercase();
-    let len = w.len();
-
-    // ─── INFORMAL (2) ───
-    // Abreviações coloquiais
-    if w == "vc" || w == "voc" || w == "tb" || w == "tbm" || w == "msg"
-        || w == "qdo" || w == "pq" || w == "ai" || w == "ah" || w == "oh"
-        || w == "né" || w == "né" || w == "tô" || w == "tá" || w == "flw"
-        || w == "blz" || w == "vd" || w == "q" || w == "n" || w == "s"
-        || w == "pf" || w == "obg" || w == "vlw" || w == "sassudo"
-        || w == "mano" || w == "cara" || w == "tipo" || w == "bicho"
-        || w == "caraca" || w == "eita" || w == "oxe" || w == "uai"
-    {
-        return 2;
-    }
-
-    // Diminutivos coloquiais (informal)
-    if w.ends_with("inho") || w.ends_with("inha") || w.ends_with("ito") || w.ends_with("ita") {
-        if len <= 8 {
-            return 2;
-        }
-    }
-
-    // Gírias / vocabulary coloquial
-    if w == "trampo" || w == "moleque" || w == "mina" || w == "zica"
-        || w == "balada" || w == "rolê" || w == "suave" || w == "massa"
-        || w == "da hora" || w == "top" || w == "irado" || w == "sinistro"
-    {
-        return 2;
-    }
-
-    // ─── FORMAL (1) ───
-    // Sufixos formais / técnicos
-    if w.ends_with("ão") && (class == 0 || class == 2) && len > 8 {
-        return 1; // substantivos/adjetivos longos em -ão tendem a ser formais
-    }
-
-    // Termos técnicos/científicos
-    if w.contains("olog") || w.contains("ismo") && len > 8
-        || w.ends_with("idade") && len > 6
-        || w.ends_with("ário") || w.ends_with("eiro") && len > 7
-        || w.ends_with("ância") || w.ends_with("ência")
-        || w.ends_with("ível") || w.ends_with("ável")
-    {
-        return 1;
-    }
-
-    // Palavras muito longas tendem a ser formais
-    if len > 12 {
-        return 1;
-    }
-
-    // Termos de domínio formal (jurídico, médico, acadêmico)
-    if w.starts_with("art") || w.starts_with("parágrafo") || w.starts_with("alínea")
-        || w.starts_with("inciso") || w.starts_with("cláusula")
-        || w.starts_with("diagnóstico") || w.starts_with("prognóstico")
-        || w.starts_with("tratamento") || w.starts_with("prescrição")
-        || w.starts_with("norma") || w.starts_with("regulament")
-    {
-        return 1;
-    }
-
-    // ─── NEUTRO (0) ───
-    // Maioria das palavras
-    0
-}
+/// Compilador único do projeto: léxico por raiz, descompilação
+/// determinística e morfologia em bitfield. Os binários de treino usam
+/// `Compiler::new("underworld")` — não existe mais um compilador local.
 
 /// Lê um inteiro de uma flag no formato `--nome N` ou `--nome=N`.
 /// Retorna `None` se a flag não existir.
@@ -409,15 +218,14 @@ fn main() {
         wiki_chars / 1024, narrative_chars / 1024, all_text.len() / 1024);
     println!();
 
-    // ─── FASE 2: Treinar HMM ───
-    println!("▸ FASE 2: Treinando HMM para classificação automática...");
-
-    let mut compiler = SimpleCompiler::new();
-    compiler.train_hmm(&all_text);
+    // ─── FASE 2: Compilador único ───
+    println!("▸ FASE 2: Compilador único (léxico por raiz)...");
+    let mut compiler = Compiler::new("underworld");
+    println!("  Léxico pré-carregado: {} formas", compiler.lexicon.len());
     println!();
 
-    // ─── FASE 3: Compilar tokens com HMM ───
-    println!("▸ FASE 3: Compilando tokens com HMM...");
+    // ─── FASE 3: Compilar tokens ───
+    println!("▸ FASE 3: Compilando tokens...");
 
     // Dividir em frases
     let sentences: Vec<&str> = all_text
