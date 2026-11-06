@@ -27,6 +27,7 @@ unicode-segmentation = "1"          # UTF-8 segmentation (BPE fallback)
 fastrand = "2"                      # fast RNG for sampling
 ureq = { version = "2", features = ["json"] }
 bytemuck = { version = "1", features = ["derive"] }
+libc = "0.2"
 
 [profile.release]
 opt-level = 3
