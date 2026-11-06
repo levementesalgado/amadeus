@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="760" viewBox="0 0 1240 760">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="40" y="42" font-family="DejaVu Sans Mono, monospace" font-size="24" fill="#1f2937" text-anchor="start" font-weight="bold">AMADEUS — compressão de memória</text>
+<text x="40" y="66" font-family="DejaVu Sans Mono, monospace" font-size="13" fill="#64748b" text-anchor="start" font-weight="normal">Do HashMap por contexto ao índice quente + arena quantizada + mmap</text>
+<rect x="40" y="110" width="360" height="285" rx="10" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.6"/>
+<text x="52" y="134" font-family="DejaVu Sans Mono, monospace" font-size="14" fill="#1f2937" text-anchor="start" font-weight="bold">ANTES — FxHashMap&lt;u64, Vec&gt;</text>
+<line x1="52" y1="143" x2="388" y2="143" stroke="#e11d48" stroke-width="1"/>
+<text x="52" y="162" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">182 B por entrada (medido)</text>
+<text x="52" y="179" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">hashbrown + FxHash por chave</text>
+<text x="52" y="196" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">cada valor é um Vec:</text>
+<text x="52" y="213" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  ptr 8 + cap 8 + len 8</text>
+<text x="52" y="230" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  + alocação no heap</text>
+<text x="52" y="247" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal"></text>
+<text x="52" y="264" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">7,67 M contextos ≈ 2,0 GB</text>
+<text x="52" y="281" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">muita indireção: 2 níveis</text>
+<rect x="440" y="110" width="360" height="285" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+<text x="452" y="134" font-family="DejaVu Sans Mono, monospace" font-size="14" fill="#1f2937" text-anchor="start" font-weight="bold">AGORA — CtxTable em RAM</text>
+<line x1="452" y1="143" x2="788" y2="143" stroke="#16a34a" stroke-width="1"/>
+<text x="452" y="162" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">index: Vec&lt;u32&gt;  4 B/balde</text>
+<text x="452" y="179" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  sondagem linear, carga 2/3–3/4</text>
+<text x="452" y="196" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal"></text>
+<text x="452" y="213" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">slots: Vec&lt;Slot&gt;  20 B</text>
+<text x="452" y="230" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  key_lo4 key_hi4 sum4 off4 len4</text>
+<text x="452" y="247" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal"></text>
+<text x="452" y="264" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">items: Vec&lt;Candidate&gt;  6 B</text>
+<text x="452" y="281" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  lex u32 + cnt u16 (log)</text>
+<text x="452" y="298" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal"></text>
+<text x="452" y="315" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">200 mil contextos = 50 B/entrada</text>
+<rect x="840" y="110" width="360" height="285" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+<text x="852" y="134" font-family="DejaVu Sans Mono, monospace" font-size="14" fill="#1f2937" text-anchor="start" font-weight="bold">AGORA — Shard v3 (mmap)</text>
+<line x1="852" y1="143" x2="1188" y2="143" stroke="#2563eb" stroke-width="1"/>
+<text x="852" y="162" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">RAM: índice do shard</text>
+<text x="852" y="179" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  slots u32 + offs u32</text>
+<text x="852" y="196" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  1,167 M ctx → 13,06 MB</text>
+<text x="852" y="213" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal"></text>
+<text x="852" y="230" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">DISCO: registros + candidatos</text>
+<text x="852" y="247" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  header 16 B + 6 B/candidato</text>
+<text x="852" y="264" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  Wikipédia → 26,45 MB</text>
+<text x="852" y="281" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal"></text>
+<text x="852" y="298" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">v2 (cnt f32) ainda é lido:</text>
+<text x="852" y="315" font-family="DejaVu Sans Mono, monospace" font-size="12" fill="#64748b" text-anchor="start" font-weight="normal">  converte para buffer do shard</text>
+<line x1="402" y1="250" x2="427.0" y2="250.0" stroke="#1f2937" stroke-width="1.6"/>
+<polygon points="438,250 427.00,244.50 427.00,255.50" fill="#1f2937"/>
+<text x="420" y="238" font-family="DejaVu Sans Mono, monospace" font-size="10" fill="#64748b" text-anchor="middle" font-weight="normal">4×</text>
+<line x1="802" y1="250" x2="827.0" y2="250.0" stroke="#1f2937" stroke-width="1.6"/>
+<polygon points="838,250 827.00,244.50 827.00,255.50" fill="#1f2937"/>
+<text x="820" y="238" font-family="DejaVu Sans Mono, monospace" font-size="10" fill="#64748b" text-anchor="middle" font-weight="normal">mmap</text>
+<text x="40" y="430" font-family="DejaVu Sans Mono, monospace" font-size="14" fill="#1f2937" text-anchor="start" font-weight="bold">Pegada por contexto (escala 3 px/B)</text>
+<text x="40" y="466" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#1f2937" text-anchor="start" font-weight="normal">HashMap (medido)</text>
+<rect x="210" y="452" width="546.0" height="22" rx="3" fill="#ffe4e6" stroke="#e11d48" stroke-width="1.6"/>
+<text x="762.0" y="467" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#1f2937" text-anchor="start" font-weight="bold">182 B</text>
+<text x="40" y="506" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#1f2937" text-anchor="start" font-weight="normal">CtxTable 200k</text>
+<rect x="210" y="492" width="150.0" height="22" rx="3" fill="#dcfce7" stroke="#16a34a" stroke-width="1.6"/>
+<text x="366.0" y="507" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#1f2937" text-anchor="start" font-weight="bold">50 B</text>
+<text x="40" y="546" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#1f2937" text-anchor="start" font-weight="normal">sentence (Wikipédia)</text>
+<rect x="210" y="532" width="114.0" height="22" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+<text x="330.0" y="547" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#1f2937" text-anchor="start" font-weight="bold">38 B</text>
+<rect x="40" y="600" width="700" height="120" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.6"/>
+<text x="52" y="624" font-family="DejaVu Sans Mono, monospace" font-size="14" fill="#1f2937" text-anchor="start" font-weight="bold">Quantização do candidato (cnt)</text>
+<line x1="52" y1="633" x2="728" y2="633" stroke="#7c3aed" stroke-width="1"/>
+<text x="52" y="652" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#64748b" text-anchor="start" font-weight="normal">q = round( ln(1 + c) · 4096 )   →   u16</text>
+<text x="52" y="669" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#64748b" text-anchor="start" font-weight="normal">c = exp(q / 4096) − 1</text>
+<text x="52" y="686" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#64748b" text-anchor="start" font-weight="normal">u16 cobre c ≈ 8,9 M com erro relativo ~1/4096</text>
+<text x="52" y="703" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#64748b" text-anchor="start" font-weight="normal">decode só na borda (probabilidade, dump GGUF, debug)</text>
+<rect x="770" y="600" width="430" height="120" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
+<text x="782" y="624" font-family="DejaVu Sans Mono, monospace" font-size="14" fill="#1f2937" text-anchor="start" font-weight="bold">Por que 20 bytes no Slot?</text>
+<line x1="782" y1="633" x2="1188" y2="633" stroke="#d97706" stroke-width="1"/>
+<text x="782" y="652" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#64748b" text-anchor="start" font-weight="normal">u64 forçaria alinhamento 8 → 24 B.</text>
+<text x="782" y="669" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#64748b" text-anchor="start" font-weight="normal">key_lo + key_hi (u32) mantêm a chave</text>
+<text x="782" y="686" font-family="DejaVu Sans Mono, monospace" font-size="11" fill="#64748b" text-anchor="start" font-weight="normal">completa e o registro em 20 B.</text>
+</svg>
