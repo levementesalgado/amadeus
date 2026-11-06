@@ -1,12 +1,17 @@
 use std::collections::HashMap;
-use crate::amadeus_m::compact::{chave, Cands, CtxKey, FxHashMap};
+use crate::amadeus_m::compact::{chave, CtxKey, FxHashMap};
+use crate::amadeus_m::ctx_table::{merge_sorted, Candidate, CandsView, CtxTable};
 use crate::amadeus_m::token7::Token7;
 
 // ─── 8D packing: cada token de histórico → u128 ───
 //
-// Bits baixos (u64): LEX_HASH(16) | MORPH(16) | SYN_BIN(4) | SYN_FUNC(4) | PUNCT(4) | STYLE(8) | CLAUSE(4) | RSVD(8)
-// Bits altos (u32): GRAPH(32)
-// Bits altos restantes: RESERVED(32)
+// Bits baixos (u64): LEX_HASH(16) | MORPH(16) | SYN_BIN(4) | SYN_FUNC(4) |
+// PUNCT(4) | STYLE(8) | CLAUSE(4) | ORTH(8) (fonologia ortográfica)
+// Bits altos (u64): GRAPH(32) | PHONETIC(8) | SEMANTIC(16) | livre(8)
+//
+// PHONETIC/SEMANTIC ocupam bits que já existiam no `u128` de contexto: as
+// categorias fonéticas e semânticas de cada lexema tornam o contexto mais
+// específico sem aumentar o tamanho da chave (128 bits).
 
 const SH_LEX:    usize = 0;
 const SH_MORPH:  usize = 16;
@@ -15,7 +20,10 @@ const SH_SYN_FUNC: usize = 36;
 const SH_PUNCT:  usize = 40;
 const SH_STYLE:  usize = 44;
 const SH_CLAUSE: usize = 52;
+const SH_ORTH:   usize = 56;
 const SH_GRAPH:  usize = 64;
+const SH_PHONETIC: usize = 96;
+const SH_SEMANTIC: usize = 104;
 
 pub fn pack8d(t: &Token7, clause_depth: u8) -> u128 {
     let lex_hash = (t.lex ^ (t.lex >> 16)) as u128 & 0xFFFF;
@@ -27,7 +35,10 @@ pub fn pack8d(t: &Token7, clause_depth: u8) -> u128 {
         | ((t.punct as u128) << SH_PUNCT)
         | ((t.style as u128) << SH_STYLE)
         | ((clause_depth as u128) << SH_CLAUSE)
+        | ((t.orth as u128) << SH_ORTH)
         | ((t.graph as u128) << SH_GRAPH)
+        | ((t.phonetic as u128) << SH_PHONETIC)
+        | ((t.semantic as u128) << SH_SEMANTIC)
 }
 
 fn syn_bin(off: i16) -> u8 {
@@ -42,11 +53,9 @@ fn syn_bin(off: i16) -> u8 {
 
 pub struct HyperCube {
     pub order: usize,
-    // Chave canônica u64 em vez de Vec<u128>, e Cands (Vec ordenado) em vez
-    // de HashMap interno. Ver `compact.rs` para a medição: 266 → 182 bytes por
-    // entrada, e FxHash em vez de SipHash.
-    pub table: FxHashMap<CtxKey, Cands>,
-    pub totals: FxHashMap<CtxKey, f32>,
+    // Dois níveis: índice quente de u32 + arena de candidatos. Ver
+    // `ctx_table.rs`. Substitui o `FxHashMap<CtxKey, Cands>` (182 B/entrada).
+    pub table: CtxTable,
     // unigram
     pub unigram: FxHashMap<u32, f32>,
     pub total_lex: f32,
@@ -59,8 +68,9 @@ pub struct HyperCube {
     /// Se true, `train()` faz flush periódico em vez de crescer em RAM.
     pub spill_enabled: bool,
     /// Contextos acumulados desde o último flush (modo spill).
-    pub pending: FxHashMap<CtxKey, Cands>,
-    pending_totals: FxHashMap<CtxKey, f32>,
+    pub pending: CtxTable,
+    /// Reuso do buffer de merge entre `pending` e shard. Evita alocar por consulta.
+    scratch: Vec<Candidate>,
     /// A cada quantos contextos acumulados acontece o flush.
     pub spill_threshold: usize,
 }
@@ -80,16 +90,15 @@ impl HyperCube {
             .ok().and_then(|v| v.parse().ok()).unwrap_or(0.10);
         Self {
             order,
-            table: FxHashMap::default(),
-            totals: FxHashMap::default(),
+            table: CtxTable::new(),
             unigram: FxHashMap::default(),
             total_lex: 0.0,
             lambda,
             unigram_weight,
             shards: None,
             spill_enabled: false,
-            pending: FxHashMap::default(),
-            pending_totals: FxHashMap::default(),
+            pending: CtxTable::new(),
+            scratch: Vec::new(),
             spill_threshold: 2_000_000,
         }
     }
@@ -109,7 +118,6 @@ impl HyperCube {
         let n = store.total_contexts();
         self.shards = Some(store);
         self.table.clear();
-        self.totals.clear();
         Ok(n)
     }
 
@@ -120,7 +128,6 @@ impl HyperCube {
     /// Chame `flush_pending()` depois para materializar o primeiro shard.
     pub fn migrate_to_spill(&mut self, dir: impl AsRef<std::path::Path>) -> std::io::Result<()> {
         self.pending = std::mem::take(&mut self.table);
-        self.pending_totals = std::mem::take(&mut self.totals);
         self.enable_spill(dir)
     }
 
@@ -132,12 +139,10 @@ impl HyperCube {
         let Some(store) = self.shards.as_mut() else {
             return Ok(None);
         };
-        let path = store.flush(&self.pending, &self.pending_totals, self.total_lex)?;
-        // `clear()` mantém a capacidade alocada — os buckets ficariam
-        // reservados (GB) e a memória não cairia. `take` devolve um mapa vazio
-        // e a alocação é devolvida ao allocator.
-        self.pending = FxHashMap::default();
-        self.pending_totals = FxHashMap::default();
+        // `take` devolve a alocação ao allocator; `clear` manteria a
+        // capacidade reservada (GB) e a memória não cairia.
+        let pending = std::mem::take(&mut self.pending);
+        let path = store.flush(&pending, self.total_lex)?;
         Ok(Some(path))
     }
 
@@ -147,33 +152,45 @@ impl HyperCube {
     /// A ordem importa: um contexto pode existir num shard antigo e ter sido
     /// retreinado depois. Se o shard ganhasse, o treino recente seria
     /// silenciosamente ignorado.
-    /// Retorna (candidatos, soma).
-    pub fn lookup_ctx(&mut self, ctx: &[u128]) -> Option<(Cands, f32)> {
+    ///
+    /// Devolve uma visão emprestada. O merge pendente+antigo usa `scratch`,
+    /// reutilizado entre chamadas: não há alocação por consulta.
+    pub fn lookup_ctx(&mut self, ctx: &[u128]) -> Option<CandsView<'_>> {
         let k = chave(ctx);
-        if let Some(cands) = self.pending.get(&k) {
-            // Some as contagens do shard antigo, para manter o histórico.
-            let mut merged = cands.clone();
-            if let Some(store) = self.shards.as_mut() {
-                if let Some((old, _)) = store.get(ctx) {
-                    merged.merge(&old, 1.0);
-                }
-            } else if let Some(old) = self.table.get(&k) {
-                merged.merge(old, 1.0);
-            }
-            let sum = merged.total();
-            return Some((merged, sum));
+
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.clear();
+        let mut sum = 0.0f32;
+        let mut found = false;
+
+        if let Some(view) = self.pending.get(k) {
+            scratch.extend_from_slice(view.items);
+            sum = view.sum;
+            found = true;
         }
 
+        if found {
+            if let Some(store) = self.shards.as_mut() {
+                if let Some(old) = store.get_key(k) {
+                    merge_sorted(&mut scratch, old.items, 1.0);
+                    sum = scratch.iter().map(|c| c.count()).sum();
+                }
+            } else if let Some(old) = self.table.get(k) {
+                merge_sorted(&mut scratch, old.items, 1.0);
+                sum = scratch.iter().map(|c| c.count()).sum();
+            }
+            self.scratch = scratch;
+            return Some(CandsView { items: &self.scratch, sum });
+        }
+
+        self.scratch = scratch;
+
         if let Some(store) = self.shards.as_mut() {
-            if let Some(found) = store.get(ctx) {
+            if let Some(found) = store.get_key(k) {
                 return Some(found);
             }
         }
-
-        self.table.get(&k).map(|c| {
-            let sum = self.totals.get(&k).copied().unwrap_or_else(|| c.total());
-            (c.clone(), sum)
-        })
+        self.table.get(k)
     }
 
     pub fn train(&mut self, tokens: &[Token7], clause_depths: &[u8]) {
@@ -205,11 +222,9 @@ impl HyperCube {
                 let ctx = &ctx_cache[i][n];
                 let k = chave(ctx);
                 if self.spill_enabled {
-                    self.pending.entry(k).or_default().add(lex, 1.0);
-                    *self.pending_totals.entry(k).or_insert(0.0) += 1.0;
+                    self.pending.add(k, lex, 1.0);
                 } else {
-                    self.table.entry(k).or_default().add(lex, 1.0);
-                    *self.totals.entry(k).or_insert(0.0) += 1.0;
+                    self.table.add(k, lex, 1.0);
                 }
             }
         }
@@ -243,9 +258,9 @@ impl HyperCube {
                 // Via lookup_ctx: no modo spill os contadores estão em `pending`
                 // ou em shards, não em `table`. Ler `table` direto daria
                 // probs=0 e deixaria os lambdas no valor inicial.
-                if let Some((cands, total)) = self.lookup_ctx(&ctx_cache[i][n]) {
-                    let total = total.max(1.0);
-                    probs[n] = (cands.get(lex).unwrap_or(0.0) / total) as f64;
+                if let Some(view) = self.lookup_ctx(&ctx_cache[i][n]) {
+                    let total = view.sum.max(1.0);
+                    probs[n] = (view.get(lex).unwrap_or(0.0) / total) as f64;
                 }
             }
 
@@ -299,8 +314,10 @@ impl HyperCube {
             let ctx: Vec<u128> = (history.len() - n..history.len())
                 .map(|j| pack8d(&history[j], clause_depths.get(j).copied().unwrap_or(0)))
                 .collect();
-            if let Some((cands, total)) = self.lookup_ctx(&ctx) {
-                if total > 0.0 {
+            let lam = self.lambda.get(n - 1).copied().unwrap_or(0.1);
+            if lam <= 0.0 { continue; }
+            if let Some(view) = self.lookup_ctx(&ctx) {
+                if view.sum > 0.0 {
                     // Backoff por suporte: uma ordem cujo contexto tem
                     // pouca contagem não tem estatística para merecer
                     // o peso do EM. Ela só entra com peso reduzido, e o
@@ -311,11 +328,11 @@ impl HyperCube {
                     // porque nao havia fallback; aqui o fallback e a ordem-1
                     // (bigrama de ultima palavra), que e local e faz sentido.
                     const MIN_SUPPORT: f32 = 3.0;
-                    let support = (total / MIN_SUPPORT).min(1.0);
-                    let w = self.lambda.get(n - 1).copied().unwrap_or(0.1) * support;
+                    let support = (view.sum / MIN_SUPPORT).min(1.0);
+                    let w = lam * support;
                     if w <= 0.0 { continue; }
-                    for &(lx, cnt) in &cands.items {
-                        *dist.entry(lx).or_insert(0.0) += w * cnt / total;
+                    for c in view.items {
+                        *dist.entry(c.lex).or_insert(0.0) += w * c.count() / view.sum;
                     }
                 }
             }
@@ -431,12 +448,9 @@ impl HyperCube {
                 // próximo flush — o shard já gravado não é reescrito.
                 let k = chave(&ctx);
                 if self.spill_enabled {
-                    self.pending.entry(k).or_default().add(t.lex, delta);
-                    *self.pending_totals.entry(k).or_insert(0.0) += delta;
-                } else if let Some(cands) = self.table.get_mut(&k) {
-                    if let Some(c) = cands.get_mut(t.lex) {
-                        *c = (*c + delta).max(0.01);
-                    }
+                    self.pending.add(k, t.lex, delta);
+                } else {
+                    self.table.add_existing(k, t.lex, delta, 0.01);
                 }
             }
         }
@@ -448,7 +462,7 @@ impl HyperCube {
         data.extend_from_slice(&(self.order as u32).to_le_bytes());
         // Salvar lambdas aprendidos por EM
         for &l in &self.lambda { data.extend_from_slice(&l.to_le_bytes()); }
-        Self::save_map_lex(&mut *data, &self.table, &self.totals);
+        Self::save_map_lex(&mut *data, &self.table);
         Self::save_unigram(&mut *data, &self.unigram, self.total_lex);
     }
 
@@ -461,24 +475,24 @@ impl HyperCube {
             *off += 4;
             self.lambda.push(l);
         }
-        Self::load_map_lex(&data, off, &mut self.table, &mut self.totals);
+        Self::load_map_lex(&data, off, &mut self.table);
         Self::load_unigram(&data, off, &mut self.unigram, &mut self.total_lex);
     }
 
-    fn save_map_lex(data: &mut Vec<u8>, map: &FxHashMap<CtxKey, Cands>, totals: &FxHashMap<CtxKey, f32>) {
-        data.extend_from_slice(&(map.len() as u32).to_le_bytes());
-        for (ctx, nexts) in map {
+    fn save_map_lex(data: &mut Vec<u8>, table: &CtxTable) {
+        data.extend_from_slice(&(table.len() as u32).to_le_bytes());
+        for (ctx, nexts, total) in table.iter() {
             data.extend_from_slice(&ctx.to_le_bytes());
-            data.extend_from_slice(&totals.get(ctx).copied().unwrap_or(0.0).to_le_bytes());
+            data.extend_from_slice(&total.to_le_bytes());
             data.extend_from_slice(&(nexts.len() as u32).to_le_bytes());
-            for &(k, v) in &nexts.items {
-                data.extend_from_slice(&k.to_le_bytes());
-                data.extend_from_slice(&v.to_le_bytes());
+            for c in nexts {
+                data.extend_from_slice(&c.lex.to_le_bytes());
+                data.extend_from_slice(&c.count().to_le_bytes());
             }
         }
     }
 
-    fn load_map_lex(data: &[u8], off: &mut usize, map: &mut FxHashMap<CtxKey, Cands>, totals: &mut FxHashMap<CtxKey, f32>) {
+    fn load_map_lex(data: &[u8], off: &mut usize, table: &mut CtxTable) {
         let n = u32::from_le_bytes(data[*off..*off+4].try_into().unwrap()) as usize;
         *off += 4;
         for _ in 0..n {
@@ -490,13 +504,11 @@ impl HyperCube {
             *off += 4;
             let mut items = Vec::with_capacity(n_next);
             for _ in 0..n_next {
-                let k = u32::from_le_bytes(data[*off..*off+4].try_into().unwrap()); *off += 4;
-                let v = f32::from_le_bytes(data[*off..*off+4].try_into().unwrap()); *off += 4;
-                items.push((k, v));
+                let lex = u32::from_le_bytes(data[*off..*off+4].try_into().unwrap()); *off += 4;
+                let cnt = f32::from_le_bytes(data[*off..*off+4].try_into().unwrap()); *off += 4;
+                items.push(Candidate::new(lex, cnt));
             }
-            items.sort_unstable_by_key(|&(l, _)| l);
-            totals.insert(ctx, total);
-            map.insert(ctx, Cands { items });
+            table.insert_record(ctx, total, &mut items);
         }
     }
 
