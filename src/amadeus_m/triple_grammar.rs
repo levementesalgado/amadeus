@@ -1796,7 +1796,11 @@ impl TripleGrammar {
         }
 
         // ─── 2. Compute offsets and shapes ───
+        // Alinhar cada seção a 4 bytes (F32). Sem isso, um blob com
+        // comprimento % 4 != 0 desalinhava todos os tensores seguintes e
+        // from_raw_parts abortava no load (UB). O pad é 0..3 bytes zeros.
         let mut data_off: u64 = 0;
+        let mut paddings: Vec<u64> = Vec::with_capacity(sections.len());
         let mut tensor_infos = Vec::new();
         let n_lex = compiler_lexicon.len() as u64;
         let n_roots = compiler_roots.iter().filter(|r| !r.is_empty()).count() as u64;
@@ -1805,6 +1809,10 @@ impl TripleGrammar {
         let n_tensors = sections.len() as u64;
 
         for (i, (name, data)) in sections.iter().enumerate() {
+            data_off = (data_off + 3) & !3;
+            let pad_before: u64 = if i == 0 { 0 } else { 0 };
+            let _ = pad_before;
+            let start = data_off;
             let numel = data.len() / 4;
             let n_dims = match *name {
                 "lexicon.forms" => vec![n_lex, 8],
@@ -1843,9 +1851,9 @@ impl TripleGrammar {
                 n_dims: n_dims.len() as u32,
                 shape: n_dims,
                 quant_type: QuantType::F32,
-                offset: data_off,
+                offset: start,
             });
-            data_off += data.len() as u64;
+            data_off = start + data.len() as u64;
         }
 
         // ─── 3. Build KV metadata ───
@@ -1859,13 +1867,22 @@ impl TripleGrammar {
             GgufKv { key: "amadeus.lexicon.forms".into(), value: GgufValue::String(forms.join("\n")) },
         ];
 
-        // ─── 4. Write header + data (no alignment padding in data) ───
+        // ─── 4. Write header + data (4-byte aligned sections) ───
         let mut w = GgufWriter::new();
         w.write_header(3, n_tensors, kv.len() as u64, &kv, &tensor_infos);
 
-        // Write all sections directly (no padding)
+        // Espelha o alinhamento de offsets: pad até múltiplo de 4 antes
+        // de cada seção (a primeira não precisa; as demais começam
+        // alinhadas por construção, mas custo zero de segurança).
+        let mut cur: u64 = 0;
         for (_name, data) in &sections {
+            let aligned = (cur + 3) & !3;
+            if aligned > cur {
+                w.write_raw(&vec![0u8; (aligned - cur) as usize]);
+                cur = aligned;
+            }
             w.write_raw(data);
+            cur += data.len() as u64;
         }
 
         let bytes = w.finish();
@@ -2056,9 +2073,17 @@ impl TripleGrammar {
         ) {
             use crate::amadeus_m::snn::SpikingNetwork;
 
-            // Converter bytes → f32 slices
-            let labels_f32: &[f32] = unsafe { std::slice::from_raw_parts(raw_labels.as_ptr() as *const f32, raw_labels.len() / 4) };
-            let labels = SpikingNetwork::from_flat_labels(labels_f32);
+            fn bytes_to_f32(b: &[u8]) -> Vec<f32> {
+                b.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect()
+            }
+
+            // Converter bytes → f32 slices (sem UB mesmo se o ponteiro
+            // não for alinhado p/ f32 — header/tensor podem cair em
+            // offset % 4 != 0 no arquivo).
+            let labels_f32 = bytes_to_f32(raw_labels);
+            let labels = SpikingNetwork::from_flat_labels(&labels_f32);
             let n_out = labels.len();
 
             // Determinar dimensões dos tensores
@@ -2066,10 +2091,10 @@ impl TripleGrammar {
             let n_input = ih_info.shape[0] as usize;
             let n_hidden = ih_info.shape[1] as usize;
 
-            let ih_f32: &[f32] = unsafe { std::slice::from_raw_parts(raw_ih.as_ptr() as *const f32, raw_ih.len() / 4) };
-            let ho_f32: &[f32] = unsafe { std::slice::from_raw_parts(raw_ho.as_ptr() as *const f32, raw_ho.len() / 4) };
-            let synapses_ih = SpikingNetwork::from_flat_ih(ih_f32, n_input, n_hidden);
-            let synapses_ho = SpikingNetwork::from_flat_ho(ho_f32, n_hidden, n_out);
+            let ih_f32 = bytes_to_f32(raw_ih);
+            let ho_f32 = bytes_to_f32(raw_ho);
+            let synapses_ih = SpikingNetwork::from_flat_ih(&ih_f32, n_input, n_hidden);
+            let synapses_ho = SpikingNetwork::from_flat_ho(&ho_f32, n_hidden, n_out);
 
             // Reconstruir rede com pesos carregados
             let tau = 5.0;
@@ -2202,13 +2227,13 @@ impl TripleGrammar {
         let mut buf = Vec::new();
         buf.extend_from_slice(&CUBO_BLOB_VERSION.to_le_bytes());
         buf.extend_from_slice(&(cube.table.len() as u32).to_le_bytes());
-        for (ctx, nexts) in &cube.table {
+        for (ctx, nexts, total) in cube.table.iter() {
             buf.extend_from_slice(&ctx.to_le_bytes());
-            buf.extend_from_slice(&nexts.total().to_le_bytes());
+            buf.extend_from_slice(&total.to_le_bytes());
             buf.extend_from_slice(&(nexts.len() as u32).to_le_bytes());
-            for &(k, v) in &nexts.items {
-                buf.extend_from_slice(&k.to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
+            for c in nexts {
+                buf.extend_from_slice(&c.lex.to_le_bytes());
+                buf.extend_from_slice(&c.count().to_le_bytes());
             }
         }
         buf.extend_from_slice(&(cube.unigram.len() as u32).to_le_bytes());
@@ -2223,10 +2248,9 @@ impl TripleGrammar {
     }
 
     fn read_cubo_blob(raw: &[u8], cube: &mut crate::amadeus_m::hypercube::HyperCube) {
-        use crate::amadeus_m::compact::Cands;
+        use crate::amadeus_m::ctx_table::Candidate;
         let mut off = 0;
         cube.table.clear();
-        cube.totals.clear();
         cube.unigram.clear();
         cube.total_lex = 0.0;
 
@@ -2257,15 +2281,13 @@ impl TripleGrammar {
             let n_next = u32::from_le_bytes(raw[off..off+4].try_into().unwrap()) as usize;
             off += 4;
             if off + n_next * 8 > raw.len() { break; }
-            let mut cands: Vec<(u32, f32)> = Vec::with_capacity(n_next);
+            let mut cands: Vec<Candidate> = Vec::with_capacity(n_next);
             for _ in 0..n_next {
-                let k = u32::from_le_bytes(raw[off..off+4].try_into().unwrap()); off += 4;
-                let v = f32::from_le_bytes(raw[off..off+4].try_into().unwrap()); off += 4;
-                cands.push((k, v));
+                let lex = u32::from_le_bytes(raw[off..off+4].try_into().unwrap()); off += 4;
+                let cnt = f32::from_le_bytes(raw[off..off+4].try_into().unwrap()); off += 4;
+                cands.push(Candidate::new(lex, cnt));
             }
-            cands.sort_unstable_by_key(|&(l, _)| l);
-            cube.totals.insert(ctx, sum);
-            cube.table.insert(ctx, Cands { items: cands });
+            cube.table.insert_record(ctx, sum, &mut cands);
         }
 
         // Read unigram section

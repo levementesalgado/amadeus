@@ -1,150 +1,251 @@
 //! CUBO com spill para disco.
 //!
-//! A tabela de n-gram-context cresce sem limite durante o treino (7,67 milhões
-//! de contextos no corpus da Wikipédia, ~2,9 GB em RAM). Em inferência a tabela
-//! é só *lida* — `sample_lex_modulated` faz `order` lookups por token, e uma
-//! geração curta toca poucos milhares de entradas.
+//! A tabela de contextos cresce sem limite durante o treino (7,67 milhões de
+//! contextos no corpus da Wikipédia, ~2,9 GB em RAM com `HashMap`). Em
+//! inferência a tabela é só *lida*: `sample_lex_modulated` faz `order` lookups
+//! por token, e uma geração curta toca poucos milhares de entradas.
 //!
-//! A estratégia é espelhar o external memory training: manter um shard ativo em
-//! RAM, descarregar para um arquivo, e trazer de volta sob demanda por mmap. Como
-//! inferência nunca reescreve (só `reinforce`, que é treino), a página só é
-//! lida uma vez e o kernel pode descartá-la sob pressão de memória.
+//! A estratégia é manter um shard ativo em RAM, descarregar para um arquivo e
+//! trazer de volta sob demanda por mmap. Como inferência nunca reescreve (só
+//! `reinforce`, que é treino), a página é lida uma vez e o kernel pode
+//! descartá-la sob pressão de memória.
+//!
+//! Formato v3 (atual):
+//! ```text
+//! magic    : [u8; 8]   "AMDSHRD3"
+//! n_ctx    : u32
+//! n_cands  : u32
+//! total_lex: f32
+//! por contexto:
+//!   ctx     : u64
+//!   sum     : f32
+//!   n_cand  : u32
+//!   (lex : u32, cnt : u16) * n_cand   (ordenado por lex, cnt log-quantizado)
+//! ```
+//!
+//! O v2 (`"AMDSHRD2"`, candidato com `cnt: f32`) continua sendo lido: os
+//! registros são convertidos para a representação quantizada em um buffer por
+//! shard. Escrita nova é sempre v3, então o arquivo encolhe ~25% na parte de
+//! candidatos (`ctx_table.rs` explica a quantização).
+//!
+//! O índice em RAM é compacto: `u32` por balde (sondagem linear) e `u32` de
+//! offset por contexto. A chave não é duplicada em RAM; ela é lida do próprio
+//! mmap no momento da comparação. Isso evita o `FxHashMap<u64, u64>` antigo,
+//! que custava ~40 bytes por contexto só de índice.
+//!
+//! A carga do índice fica em ~2/3 (em vez de 1/2): com um shard de 1,16 M
+//! contextos isso evita um salto de potência de dois e corta pela metade os
+//! baldes. Offsets são `u32` porque shards acima de 4 GiB não existem neste
+//! projeto; `open` recusa o arquivo se passar disso.
 
-use crate::amadeus_m::compact::{chave, Cands, CtxKey, FxHashMap};
+use crate::amadeus_m::compact::CtxKey;
+use crate::amadeus_m::ctx_table::{Candidate, CandsView, CtxTable};
+use memmap2::Mmap;
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use memmap2::Mmap;
+const MAGIC_V2: &[u8; 8] = b"AMDSHRD2";
+const MAGIC_V3: &[u8; 8] = b"AMDSHRD3";
+const EMPTY: u32 = u32::MAX;
 
-/// Chave canônica de contexto (u64). Ver `compact.rs`.
-type Ctx = CtxKey;
+struct ShardIndex {
+    mask: usize,
+    /// Balde -> índice do contexto em `offs` (ou `EMPTY`).
+    slots: Vec<u32>,
+    /// Índice do contexto -> offset do registro no arquivo.
+    offs: Vec<u32>,
+}
 
-/// Formato de um shard (v2):
-/// ```text
-/// magic   : [u8; 8]   "AMDSHRD2"
-/// n_ctx   : u32
-/// n_cands : u32         (total de candidatos no shard, para pré-alocar)
-/// total_lex: f32
-/// por contexto:
-///   ctx     : u64        (chave canônica, sem comprimento)
-///   sum     : f32
-///   n_cand  : u32
-///   (lex    : u32, cnt : f32) * n_cand   (ordenado por lex)
-/// ```
-const MAGIC: &[u8; 8] = b"AMDSHRD2";
+impl ShardIndex {
+    fn with_capacity(n: usize) -> Self {
+        // Carga alvo ~2/3. `n * 2` desperdiçava memória e, logo acima de uma
+        // potência de dois (ex.: 1,16 M), dobrava os baldes sem necessidade.
+        let cap = (n + n / 2).max(16).next_power_of_two();
+        Self {
+            mask: cap - 1,
+            slots: vec![EMPTY; cap],
+            offs: Vec::with_capacity(n),
+        }
+    }
 
-/// Estado de um único shard em disco, mapeado em memória.
+    #[inline]
+    fn home(&self, key: CtxKey) -> usize {
+        let mut x = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x ^= x >> 29;
+        (x as usize) & self.mask
+    }
+
+    fn insert(&mut self, key: CtxKey, offset: u32) {
+        let s = self.offs.len();
+        assert!(s < u32::MAX as usize, "shard com mais de 4 G contextos");
+        let mut i = self.home(key);
+        while self.slots[i] != EMPTY {
+            i = (i + 1) & self.mask;
+        }
+        self.slots[i] = s as u32;
+        self.offs.push(offset);
+    }
+
+    fn bytes(&self) -> usize {
+        self.slots.len() * 4 + self.offs.len() * 4
+    }
+}
+
 struct Shard {
     path: PathBuf,
-    /// Contexto -> offset do registro dentro do arquivo. Só o índice fica em RAM.
-    index: FxHashMap<Ctx, u64>,
-    mmap: Option<Mmap>,
+    n_ctx: usize,
+    data: Mmap,
+    index: ShardIndex,
+    /// 2 ou 3. Define o tamanho do candidato dentro do mmap.
+    version: u8,
+    /// Conversão de candidatos v2 (`f32`) para a representação quantizada.
+    /// v3 lê direto do mmap, sem tocar aqui.
+    scratch: Vec<Candidate>,
+}
+
+#[inline]
+fn read_u32(m: &[u8], off: usize) -> Option<u32> {
+    m.get(off..off + 4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+}
+
+#[inline]
+fn read_u64(m: &[u8], off: usize) -> Option<u64> {
+    m.get(off..off + 8)
+        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+}
+
+#[inline]
+fn read_f32(m: &[u8], off: usize) -> Option<f32> {
+    m.get(off..off + 4)
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
 }
 
 impl Shard {
     fn open(path: &Path) -> std::io::Result<Self> {
-        let mut data = Vec::new();
-        File::open(path)?.read_to_end(&mut data)?;
+        let file = File::open(path)?;
+        // SAFETY: shards são imutáveis depois de escritos; o arquivo não é
+        // truncado nem reescrito enquanto o mmap existe.
+        let data = unsafe { Mmap::map(&file)? };
 
-        if data.len() < 20 || &data[0..8] != MAGIC {
+        if data.len() < 20 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("shard invalido: {}", path.display()),
             ));
         }
+        let version = if &data[0..8] == MAGIC_V3 {
+            3u8
+        } else if &data[0..8] == MAGIC_V2 {
+            2u8
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("shard invalido: {}", path.display()),
+            ));
+        };
+        if data.len() > u32::MAX as usize {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("shard maior que 4 GiB: {}", path.display()),
+            ));
+        }
+        let n_ctx = read_u32(&data, 8).unwrap_or(0) as usize;
+        let cand_bytes = if version == 3 { 6 } else { 8 };
 
-        let n_ctx = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
-        let n_cand = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
-        let _total_lex = f32::from_le_bytes(data[16..20].try_into().unwrap());
-
-        // Índice: lê os headers de cada contexto, sem materializar candidatos.
-        let mut index = FxHashMap::default();
-        index.reserve(n_ctx);
+        let mut index = ShardIndex::with_capacity(n_ctx);
         let mut off = 20usize;
         for _ in 0..n_ctx {
-            if off + 16 > data.len() {
+            let key = read_u64(&data, off).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "shard truncado")
+            })?;
+            let n_c = read_u32(&data, off + 12).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "shard truncado")
+            })? as usize;
+            index.insert(key, off as u32);
+            off += 16 + n_c * cand_bytes;
+            if off > data.len() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
                     "shard truncado no indice",
                 ));
             }
-            // v2: chave u64 fixa, sem comprimento. O offset guardado é o
-            // início do registro.
-            let record_start = off;
-            let ctx: Ctx = u64::from_le_bytes(data[off..off + 8].try_into().unwrap());
-            off += 8;
-            let _sum = f32::from_le_bytes(data[off..off + 4].try_into().unwrap());
-            off += 4;
-            let n_c = u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as usize;
-            off += 4;
-            off += n_c * 8; // skip candidatos
-
-            index.insert(ctx, record_start as u64);
         }
-        debug_assert!(n_cand > 0 || n_ctx == 0);
 
-        Ok(Self { path: path.to_path_buf(), index, mmap: None })
+        Ok(Self {
+            path: path.to_path_buf(),
+            n_ctx,
+            data,
+            index,
+            version,
+            scratch: Vec::new(),
+        })
     }
 
-    /// Mapeia o arquivo se ainda não mapeado, e devolve os candidatos de um contexto.
-    /// Retorna por valor: os candidatos são materializados num HashMap próprio,
-    /// então não há referência válida a se devolver.
-    fn lookup(&mut self, ctx: Ctx) -> Option<(Cands, f32)> {
-        // Offset guardado aponta para o inicio do registro.
-        let &start = self.index.get(&ctx)?;
-
-        if self.mmap.is_none() {
-            let file = File::open(&self.path).ok()?;
-            // SAFETY: o arquivo é imutável apos escrito (shards só são lidos
-            // durante inferência; treino sempre grava num shard novo).
-            let mmap = unsafe { Mmap::map(&file) }.ok()?;
-            self.mmap = Some(mmap);
+    /// Consulta por chave canônica. Em v3 a visão aponta direto para o mmap;
+    /// em v2 os candidatos são convertidos para `scratch` (uma vez por
+    /// consulta, sem alocar).
+    fn lookup(&mut self, key: CtxKey) -> Option<CandsView<'_>> {
+        let mut i = self.index.home(key);
+        loop {
+            let s = self.index.slots[i];
+            if s == EMPTY {
+                return None;
+            }
+            let off = self.index.offs[s as usize] as usize;
+            if read_u64(&self.data, off)? == key {
+                let sum = read_f32(&self.data, off + 8)?;
+                let n = read_u32(&self.data, off + 12)? as usize;
+                let start = off + 16;
+                if self.version == 3 {
+                    let items: &[Candidate] =
+                        bytemuck::try_cast_slice(self.data.get(start..start + n * 6)?).ok()?;
+                    return Some(CandsView { items, sum });
+                }
+                self.scratch.clear();
+                self.scratch.reserve(n);
+                let bytes = self.data.get(start..start + n * 8)?;
+                for chunk in bytes.chunks_exact(8) {
+                    let lex = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+                    let cnt = f32::from_le_bytes(chunk[4..8].try_into().unwrap());
+                    self.scratch.push(Candidate::new(lex, cnt));
+                }
+                return Some(CandsView { items: &self.scratch, sum });
+            }
+            i = (i + 1) & self.index.mask;
         }
-        let m = self.mmap.as_ref().unwrap();
+    }
 
-        let mut off = start as usize + 8; // pula a chave u64
-        let sum = f32::from_le_bytes(m[off..off + 4].try_into().unwrap());
-        off += 4;
-        let n_c = u32::from_le_bytes(m[off..off + 4].try_into().unwrap()) as usize;
-        off += 4;
-
-        // Materializa candidatos. Já vêm ordenados por lex no arquivo, então é
-        // um push direto sem reordenar.
-        let mut items = Vec::with_capacity(n_c);
-        for i in 0..n_c {
-            let b = off + i * 8;
-            let lex = u32::from_le_bytes(m[b..b + 4].try_into().unwrap());
-            let cnt = f32::from_le_bytes(m[b + 4..b + 8].try_into().unwrap());
-            items.push((lex, cnt));
-        }
-        Some((Cands { items }, sum))
+    fn index_bytes(&self) -> usize {
+        self.index.bytes()
     }
 }
 
-/// Escreve um shard com os contextos fornecidos.
+/// Escreve um shard a partir da tabela em memória.
 fn write_shard(
     path: &Path,
-    table: &FxHashMap<Ctx, Cands>,
-    totals: &FxHashMap<Ctx, f32>,
+    table: &CtxTable,
     total_lex: f32,
 ) -> std::io::Result<()> {
     let file = File::create(path)?;
     let mut w = BufWriter::with_capacity(1 << 20, file);
 
-    w.write_all(MAGIC)?;
+    let n_cand: usize = table.iter().map(|(_, items, _)| items.len()).sum();
+
+    w.write_all(MAGIC_V3)?;
     w.write_all(&(table.len() as u32).to_le_bytes())?;
-    let n_cand: usize = table.values().map(|c| c.len()).sum();
     w.write_all(&(n_cand as u32).to_le_bytes())?;
     w.write_all(&total_lex.to_le_bytes())?;
 
-    for (ctx, cands) in table {
-        w.write_all(&ctx.to_le_bytes())?;
-        w.write_all(&totals.get(ctx).copied().unwrap_or(0.0).to_le_bytes())?;
-        w.write_all(&(cands.len() as u32).to_le_bytes())?;
-        for &(lex, cnt) in &cands.items {
+    for (key, items, sum) in table.iter() {
+        w.write_all(&key.to_le_bytes())?;
+        w.write_all(&sum.to_le_bytes())?;
+        w.write_all(&(items.len() as u32).to_le_bytes())?;
+        for c in items {
+            let (lex, q) = (c.lex, c.cnt);
             w.write_all(&lex.to_le_bytes())?;
-            w.write_all(&cnt.to_le_bytes())?;
+            w.write_all(&q.to_le_bytes())?;
         }
     }
     w.flush()
@@ -157,14 +258,12 @@ pub struct ShardStore {
 }
 
 impl ShardStore {
-    /// Abre (ou cria) o diretório de shards.
     pub fn open(dir: impl AsRef<Path>) -> std::io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
         Ok(Self { dir, shards: Vec::new() })
     }
 
-    /// Numero de shards carregados.
     pub fn len(&self) -> usize {
         self.shards.len()
     }
@@ -193,24 +292,26 @@ impl ShardStore {
         Ok(Self { dir, shards })
     }
 
-    /// Descarrega um lote de contextos para um shard novo.
-    pub fn flush(
-        &mut self,
-        table: &FxHashMap<Ctx, Cands>,
-        totals: &FxHashMap<Ctx, f32>,
-        total_lex: f32,
-    ) -> std::io::Result<PathBuf> {
+    /// Descarrega a tabela para um shard novo.
+    pub fn flush(&mut self, table: &CtxTable, total_lex: f32) -> std::io::Result<PathBuf> {
         let path = self.dir.join(format!("{:05}.cuboshard", self.shards.len()));
-        write_shard(&path, table, totals, total_lex)?;
+        write_shard(&path, table, total_lex)?;
         self.shards.push(Shard::open(&path)?);
         Ok(path)
     }
 
     /// Procura um contexto em todos os shards.
-    pub fn get(&mut self, ctx: &[u128]) -> Option<(Cands, f32)> {
-        let k = chave(ctx);
+    pub fn get(&mut self, ctx: &[u128]) -> Option<CandsView<'_>> {
+        self.get_key(crate::amadeus_m::compact::chave(ctx))
+    }
+
+    /// Procura por chave canônica já calculada.
+    ///
+    /// Recebe `&mut self` porque shards v2 convertem candidatos para um buffer
+    /// interno; v3 devolve uma visão direta do mmap.
+    pub fn get_key(&mut self, key: CtxKey) -> Option<CandsView<'_>> {
         for shard in &mut self.shards {
-            if let Some(found) = shard.lookup(k) {
+            if let Some(found) = shard.lookup(key) {
                 return Some(found);
             }
         }
@@ -219,11 +320,20 @@ impl ShardStore {
 
     /// Total de contextos indexados (sem mmap). Só para métricas.
     pub fn total_contexts(&self) -> usize {
-        self.shards.iter().map(|s| s.index.len()).sum()
+        self.shards.iter().map(|s| s.n_ctx).sum()
     }
 
     /// Bytes ocupados pelos arquivos de shard.
     pub fn bytes_on_disk(&self) -> u64 {
-        self.shards.iter().filter_map(|s| s.path.metadata().ok()).map(|m| m.len()).sum()
+        self.shards
+            .iter()
+            .filter_map(|s| s.path.metadata().ok())
+            .map(|m| m.len())
+            .sum()
+    }
+
+    /// Bytes do índice em RAM (não conta as páginas do mmap).
+    pub fn index_bytes(&self) -> usize {
+        self.shards.iter().map(|s| s.index_bytes()).sum()
     }
 }

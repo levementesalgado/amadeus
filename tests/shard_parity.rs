@@ -82,12 +82,12 @@ fn contextos_do_treino() -> Vec<Vec<u128>> {
 }
 
 /// Procura o contexto na tabela pela chave canônica.
-fn lookup_na_tabela(
-    cube: &HyperCube,
+fn lookup_na_tabela<'a>(
+    cube: &'a HyperCube,
     ctx: &[u128],
-) -> Option<amadeus::amadeus_m::compact::Cands> {
+) -> Option<amadeus::amadeus_m::ctx_table::CandsView<'a>> {
     let k = amadeus::amadeus_m::compact::chave(ctx);
-    cube.table.get(&k).cloned()
+    cube.table.get(k)
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn flush_preserva_todos_os_contextos() {
 
     let dir = temp_dir("flush_todos");
     let mut store = ShardStore::open(&dir).unwrap();
-    store.flush(&cube.table, &cube.totals, cube.total_lex).unwrap();
+    store.flush(&cube.table, cube.total_lex).unwrap();
 
     assert_eq!(
         store.total_contexts(),
@@ -117,19 +117,20 @@ fn conteudo_lido_do_shard_iguala_o_hashmap() {
 
     let dir = temp_dir("conteudo");
     let mut store = ShardStore::open(&dir).unwrap();
-    store.flush(&cube.table, &cube.totals, cube.total_lex).unwrap();
+    store.flush(&cube.table, cube.total_lex).unwrap();
 
     // Cada contexto deve vir com os mesmos candidatos e a mesma soma.
     // A chave canônica u64 não é reversível para o Vec<u128>, então
     // reconstruímos os contextos do treino para consultar o shard.
     let mut checados = 0;
     for ctx in contextos_do_treino() {
-        let Some((shard_cands, shard_sum)) = store.get(&ctx) else {
+        let Some(shard_cands) = store.get(&ctx) else {
             continue; // contexto não estava no treino (chave pode ter colidido fora)
         };
         let Some(cands) = lookup_na_tabela(&cube, &ctx) else { continue };
 
-        let esperado_sum = cands.total();
+        let shard_sum = shard_cands.sum;
+        let esperado_sum = cands.sum;
         assert!(
             (shard_sum - esperado_sum).abs() < 1e-3,
             "soma difere para {ctx:?}: shard={shard_sum} ram={esperado_sum}"
@@ -141,13 +142,17 @@ fn conteudo_lido_do_shard_iguala_o_hashmap() {
             shard_cands.len(),
             cands.len()
         );
-        for &(lex, cnt) in &cands.items {
+        for c in cands.items {
+            let lex = c.lex;
+            let cnt = c.count();
             let sc = shard_cands
                 .get(lex)
-                .unwrap_or_else(|| panic!("lex {lex} ausente em {ctx:?}"));
+                .unwrap_or_else(|| panic!("lex {} ausente em {ctx:?}", lex));
             assert!(
                 (sc - cnt).abs() < 1e-3,
-                "contagem difere em {ctx:?}/lex {lex}: shard={sc} ram={cnt}"
+                "contagem difere em {ctx:?}/lex {}: shard={sc} ram={}",
+                lex,
+                cnt
             );
         }
         checados += 1;
@@ -162,7 +167,7 @@ fn contexto_inexistente_retorna_none() {
     let cube = treina(&frases(), 3);
     let dir = temp_dir("inexistente");
     let mut store = ShardStore::open(&dir).unwrap();
-    store.flush(&cube.table, &cube.totals, cube.total_lex).unwrap();
+    store.flush(&cube.table, cube.total_lex).unwrap();
 
     let ctx: Vec<u128> = vec![u128::MAX, u128::MAX - 1, 0xDEAD_BEEF];
     assert!(
@@ -196,8 +201,8 @@ fn multiplos_flush_acumulam_sem_perder() {
 
     let dir = temp_dir("multi");
     let mut store = ShardStore::open(&dir).unwrap();
-    store.flush(&cube_a.table, &cube_a.totals, cube_a.total_lex).unwrap();
-    store.flush(&cube_b.table, &cube_b.totals, cube_b.total_lex).unwrap();
+    store.flush(&cube_a.table, cube_a.total_lex).unwrap();
+    store.flush(&cube_b.table, cube_b.total_lex).unwrap();
 
     assert_eq!(store.len(), 2, "esperava 2 shards");
     // Cube A tem tudo que B tinha, mais os extras.
@@ -216,7 +221,7 @@ fn shard_cabem_em_disco_e_sao_menores_que_hashmap() {
     let cube = treina(&frases(), 3);
     let dir = temp_dir("tamanho");
     let mut store = ShardStore::open(&dir).unwrap();
-    store.flush(&cube.table, &cube.totals, cube.total_lex).unwrap();
+    store.flush(&cube.table, cube.total_lex).unwrap();
 
     let em_disco = store.bytes_on_disk();
     assert!(em_disco > 0, "shard não escreveu nada");
@@ -235,6 +240,39 @@ fn abrir_shard_corrompido_falha_limpo() {
     let store = ShardStore::open_dir(&dir).unwrap();
     // open_dir deve ignorar (e avisar), não entrar em pânico.
     assert_eq!(store.len(), 0, "shard corrompido não deveria ser aceito");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shard_v2_antigo_continua_legivel() {
+    // Compatibilidade: um arquivo escrito antes da quantização (candidato com
+    // `cnt: f32`, 8 bytes) precisa continuar abrindo e produzindo as mesmas
+    // contagens (dentro do erro da quantização log).
+    let dir = temp_dir("v2_compat");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let key = 0x1122_3344_5566_7788u64;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"AMDSHRD2");
+    bytes.extend_from_slice(&1u32.to_le_bytes()); // n_ctx
+    bytes.extend_from_slice(&2u32.to_le_bytes()); // n_cand
+    bytes.extend_from_slice(&3.0f32.to_le_bytes()); // total_lex
+    bytes.extend_from_slice(&key.to_le_bytes());
+    bytes.extend_from_slice(&3.0f32.to_le_bytes()); // sum
+    bytes.extend_from_slice(&2u32.to_le_bytes()); // n_cand do contexto
+    bytes.extend_from_slice(&7u32.to_le_bytes());
+    bytes.extend_from_slice(&1.0f32.to_le_bytes());
+    bytes.extend_from_slice(&9u32.to_le_bytes());
+    bytes.extend_from_slice(&2.0f32.to_le_bytes());
+    std::fs::write(dir.join("00000.cuboshard"), &bytes).unwrap();
+
+    let mut store = ShardStore::open_dir(&dir).unwrap();
+    let view = store.get_key(key).expect("shard v2 deveria abrir");
+    assert_eq!(view.len(), 2);
+    assert!((view.get(7).unwrap() - 1.0).abs() < 1e-2);
+    assert!((view.get(9).unwrap() - 2.0).abs() < 1e-2);
+    assert!((view.sum - 3.0).abs() < 1e-6);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
