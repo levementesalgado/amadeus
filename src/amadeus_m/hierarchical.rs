@@ -28,6 +28,12 @@ impl HierarchicalCubo {
         }
     }
 
+    /// Fixa a semente da amostragem hierárquica. Sem isso, duas execuções com
+    /// o mesmo prompt divergem por causa do `rng` interno.
+    pub fn seed(&mut self, seed: u64) {
+        self.rng = fastrand::Rng::with_seed(seed);
+    }
+
     // ─── Treino ───
 
     pub fn train(&mut self, tokens: &[Token7]) {

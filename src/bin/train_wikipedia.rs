@@ -145,6 +145,21 @@ fn arg_usize(nome: &str) -> Option<usize> {
     None
 }
 
+/// Lê uma string de uma flag no formato `--nome VAL` ou `--nome=VAL`.
+fn arg_str(nome: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let prefix_eq = format!("{nome}=");
+    for (i, a) in args.iter().enumerate() {
+        if a == nome {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(v) = a.strip_prefix(&prefix_eq) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 fn main() {
     println!("╔══════════════════════════════════════════════════════════╗");
     println!("║  AMADEUS — TREINAMENTO MISTO (WIKIPÉDIA + NARRATIVO)  ║");
@@ -272,6 +287,15 @@ fn main() {
     println!("▸ FASE 4: Treinando gramática...");
 
     let mut grammar = TripleGrammar::new(3);
+
+    // Habilita spill para os cubos hierárquicos se --spill-dir foi passado
+    if let Some(dir) = arg_str("--spill-dir") {
+        println!("  Spill habilitado em: {}", dir);
+        let _ = grammar.hier.clause.enable_spill(&dir);
+        let _ = grammar.hier.sentence.enable_spill(&dir);
+        let _ = grammar.hier.paragraph.enable_spill(&dir);
+        let _ = grammar.hier.text.enable_spill(&dir);
+    }
 
     // Treinar por frase (não em todos os tokens de uma vez - O(n²))
     let mut processed = 0usize;
@@ -531,6 +555,15 @@ fn main() {
     for (i, name) in class_names.iter().enumerate() {
         let pct = class_counts[i] as f32 / lex_size as f32 * 100.0;
         println!("    {}: {} ({:.1}%)", name, class_counts[i], pct);
+    }
+    println!();
+
+    // Métricas de memória e spill
+    println!("  Métricas de memória / spill:");
+    for (name, cube) in [("clause", &grammar.hier.clause), ("sentence", &grammar.hier.sentence), ("paragraph", &grammar.hier.paragraph), ("text", &grammar.hier.text)] {
+        let mem = cube.table.memory_bytes();
+        let idx = cube.table.memory_bytes(); // aproximação
+        println!("    {}: table {} bytes", name, mem);
     }
     println!();
 
