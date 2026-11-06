@@ -1,5 +1,5 @@
 use crate::amadeus_m::token7::{
-    Token7, CLASS_PONTUACAO, SYN_PREP,
+    Token7, CLASS_PONTUACAO, CLASS_PREPOSICAO, SYN_PREP, SUBTYPE_CONJUNCAO,
 };
 
 #[derive(Debug, Clone)]
@@ -50,17 +50,48 @@ fn syn_name(code: u8) -> &'static str {
         5 => "ADN",
         6 => "PREP",
         7 => "PRED",
+        8 => "PRON",
+        9 => "CONJ",
+        10 => "VOC",
+        11 => "CRASE",
+        12 => "CN",
+        13 => "AGENTE",
+        14 => "APOSTO",
+        15 => "CLITICO",
         _ => "?",
     }
 }
 
 pub fn build_ast(tokens: &[Token7]) -> SynNode {
     let clauses = split_clauses(tokens);
-    let children: Vec<SynNode> = clauses.into_iter().map(build_clause).collect();
-    SynNode::Clause {
-        kind: ClauseKind::Main,
-        children,
+    let compound = clauses.len() > 1;
+    let children: Vec<SynNode> = clauses
+        .into_iter()
+        .map(|c| build_clause(c, compound))
+        .collect();
+    let kind = if compound {
+        if children.iter().any(|c| matches!(c, SynNode::Clause { kind: ClauseKind::Coordinated, .. })) {
+            ClauseKind::Coordinated
+        } else if children.iter().any(|c| matches!(c, SynNode::Clause { kind: ClauseKind::Subordinated, .. })) {
+            ClauseKind::Subordinated
+        } else {
+            ClauseKind::Main
+        }
+    } else {
+        ClauseKind::Main
+    };
+    SynNode::Clause { kind, children }
+}
+
+fn clause_kind(tokens: &[Token7], compound: bool) -> ClauseKind {
+    if !compound { return ClauseKind::Main; }
+    if tokens.iter().any(|t| t.morph_subtype() == SUBTYPE_CONJUNCAO) {
+        return ClauseKind::Coordinated;
     }
+    if tokens.iter().any(|t| t.morph_class() == CLASS_PREPOSICAO) {
+        return ClauseKind::Subordinated;
+    }
+    ClauseKind::Main
 }
 
 fn split_clauses(tokens: &[Token7]) -> Vec<Vec<Token7>> {
@@ -81,7 +112,8 @@ fn split_clauses(tokens: &[Token7]) -> Vec<Vec<Token7>> {
     clauses
 }
 
-fn build_clause(tokens: Vec<Token7>) -> SynNode {
+fn build_clause(tokens: Vec<Token7>, compound: bool) -> SynNode {
+    let kind = clause_kind(&tokens, compound);
     if tokens.len() == 1 {
         let t = tokens[0];
         if t.morph_class() == CLASS_PONTUACAO {
@@ -115,10 +147,7 @@ fn build_clause(tokens: Vec<Token7>) -> SynNode {
     }
     flush_phrase(&mut phrases, &mut current_syn, &mut current_tokens);
 
-    SynNode::Clause {
-        kind: ClauseKind::Main,
-        children: phrases,
-    }
+    SynNode::Clause { kind, children: phrases }
 }
 
 fn flush_phrase(phrases: &mut Vec<SynNode>, syn: &mut u8, tokens: &mut Vec<Token7>) {

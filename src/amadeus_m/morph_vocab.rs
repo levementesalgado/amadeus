@@ -73,13 +73,26 @@ const SUFFIXES: &[&str] = &[
     "ado", "ados", "ada", "adas",
     "ido", "idos", "ida", "idas",
     // Presente
-    "o", "a", "os", "as", "e",
+    "o", "a", "os", "as", "e", "ás", "és", "ís", "amos", "emos", "imos",
+    "ais", "eis", "is", "am", "em",
     // Pretérito
-    "ei", "aste", "ou", "aram", "eram", "iram",
+    "ei", "aste", "ou", "aram", "eram", "iram", "aste", "iste",
+    "eu", "iu", "i", "imos", "istes", "astes",
+    // Imperfeito
+    "ava", "avas", "ávamos", "áveis", "avam",
+    "ia", "ias", "íamos", "íeis", "iam",
+    // Mais-que-perfeito
+    "ara", "aras", "áramos", "áreis", "aram",
+    "era", "eras", "éramos", "éreis", "eram",
+    "ira", "iras", "íramos", "íreis", "iram",
+    // Futuro do subjuntivo / condicional
+    "aria", "arias", "aríamos", "aríeis", "ariam",
+    "eria", "erias", "eríamos", "eríeis", "eriam",
+    "iria", "irias", "iríamos", "iríeis", "iriam",
     // Futuro
-    "arei", "aremos", "ará", "arão",
-    "erei", "eremos", "erá", "erão",
-    "irei", "iremos", "irá", "irão",
+    "arei", "aremos", "ará", "arás", "arão",
+    "erei", "eremos", "erá", "erás", "erão",
+    "irei", "iremos", "irá", "irás", "irão",
     // ═══ ADJETAIVAIS ═══
     "oso", "osa", "osos", "osas",
     "ível", "íveis", "ável", "áveis",
@@ -104,14 +117,20 @@ const SUFFIXES: &[&str] = &[
 const ROOTS: &[&str] = &[
     // ═══ VERBOS AUXILIARES / LINKING ═══
     "ser", "estar", "ter", "haver", "ficar", "andar",
+    "est", "hav", "sej", "for",
     // ═══ VERBOS DE AÇÃO BÁSICA ═══
     "fazer", "dizer", "ir", "vir", "dar", "ver",
+    "faz", "faz", "sab", "pod", "quer", "ach", "traz",
+    "servir", "serv",
     "saber", "poder", "querer", "achar", "trazer",
     "colocar", "começar", "voltar", "partir", "entrar",
+    "coloc", "começ", "volt", "part", "entr", "sa", "olh", "corr", "sent",
     "sair", "olhar", "correr", "sentir", "passar",
     "ler", "escrever", "comer", "beber", "dormir",
+    "escrev", "com", "beb", "dorm", "abr", "fech",
     "abrir", "fechar", "ligar", "desligar", "lig",
     "pagar", "cobrar", "ganhar", "perder", "ganh",
+    "pag", "ganh", "perd",
     "perd", "vender", "comprar", "compr", "vend",
     "trabalhar", "trabalh", "estudar", "estud",
     "ensinar", "ensin", "aprender", "aprend",
@@ -221,7 +240,19 @@ const ROOTS: &[&str] = &[
     "esse", "essa", "esses", "essas",
     "aquele", "aquela", "aqueles", "aquelas",
     "isto", "isso", "aquilo",
+    // ═══ COBERTURA DO CORPUS EMBUTIDO (mede_compiler) ═══
+    "pret", "branc", "amarel", "vermelh",
+    "tapet", "brinc", "jardim", "menin", "estudant", "tranquila",
+    "tranquilo", "empres", "diretor", "acord", "chov", "cas",
+    "sala", "mesa", "biblioteca", "computador", "memória",
+    "sistema", "dad", "maquin", "process", "model", "informaç",
+    "morfológ", "hipercub", "milissegund", "estável", "facil",
+    "signific", "melhor", "coer", "origin", "complet", "palavr",
+    "padra", "dificil", "difícil", "professora",
+    "professor", "crianç", "parqu", "obrig",
+    "amadurec", "precis", "trabalh",
 ];
+
 
 pub struct AffixVocabulary {
     pub prefix_to_id: HashMap<String, u32>,
@@ -327,87 +358,109 @@ impl AffixVocabulary {
         bits ^ h
     }
 
+    /// Decomposição canônica em strings: maior prefixo e maior sufixo que
+    /// deixem uma raiz com pelo menos 3 caracteres. Diferente de `decompose`,
+    /// não exige que a raiz esteja no inventário — serve também para dar
+    /// código às raízes desconhecidas.
+    ///
+    /// Sufixos de uma letra são aceitos apenas para flexão (`a`, `o`, `e`, `s`),
+    /// porque `as`/`os`/`es` já são cobertos pelos sufixos de duas letras.
+    pub fn split(&self, word: &str) -> (Option<String>, String, Option<String>) {
+        let w = word.to_lowercase();
+        let chars: Vec<char> = w.chars().collect();
+        let n = chars.len();
+        if n < 5 {
+            return (None, w, None);
+        }
+
+        let max_affix = 8usize.min(n.saturating_sub(3));
+        let mut plens = vec![0usize];
+        for plen in 2..=max_affix {
+            let p: String = chars[..plen].iter().collect();
+            if self.prefix_to_id.contains_key(&p) {
+                plens.push(plen);
+            }
+        }
+        let mut slens = vec![0usize];
+        for slen in 1..=max_affix {
+            let s: String = chars[n - slen..].iter().collect();
+            if slen == 1 && !matches!(s.as_str(), "a" | "o" | "e" | "s") {
+                continue;
+            }
+            if self.suffix_to_id.contains_key(&s) {
+                slens.push(slen);
+            }
+        }
+
+        let mut best: Option<(i32, Option<String>, String, Option<String>)> = None;
+        for &plen in &plens {
+            for &slen in &slens {
+                if plen + slen == 0 || n < plen + slen + 3 {
+                    continue;
+                }
+                let root: String = chars[plen..n - slen].iter().collect();
+                if root.chars().count() < 3 {
+                    continue;
+                }
+                let prefix = if plen > 0 {
+                    Some(chars[..plen].iter().collect::<String>())
+                } else {
+                    None
+                };
+                let suffix = if slen > 0 {
+                    Some(chars[n - slen..].iter().collect::<String>())
+                } else {
+                    None
+                };
+                // Raiz conhecida domina. Sem ela, afixos mais longos valem
+                // mais que uma raiz artificialmente longa (evita `co+rrend+o`
+                // em "correndo").
+                let known = self.root_to_id.contains_key(&root) as i32;
+                let score = known * 1000
+                    + root.chars().count() as i32 * 2
+                    + (plen + slen) as i32 * 3;
+                if best.as_ref().map_or(true, |b| score > b.0) {
+                    best = Some((score, prefix, root, suffix));
+                }
+            }
+        }
+
+        best.map(|(_, p, r, s)| (p, r, s))
+            .unwrap_or((None, w, None))
+    }
+
     /// Decompor palavra em (prefix_id, root_id, suffix_id)
     /// Algoritmo guloso: maior prefixo + maior sufixo = raiz
     pub fn decompose(&self, word: &str) -> (Option<u32>, Option<u32>, Option<u32>) {
-        let word_lower = word.to_lowercase();
-        let chars: Vec<char> = word_lower.chars().collect();
-        let len = chars.len();
-
-        if len < 2 {
-            return (None, None, None);
-        }
-
-        // 1. Encontrar maior prefixo
-        let mut best_prefix: Option<u32> = None;
-        let mut best_plen = 0;
-        for (prefix, &id) in &self.prefix_to_id {
-            let pchars: Vec<char> = prefix.chars().collect();
-            let plen = pchars.len();
-            if plen < len && plen > best_plen {
-                if chars[..plen] == pchars[..] {
-                    best_prefix = Some(id);
-                    best_plen = plen;
-                }
-            }
-        }
-
-        // 2. Encontrar maior sufixo (sem sobrepor com prefixo)
-        let mut best_suffix: Option<u32> = None;
-        let mut best_slen = 0;
-        for (suffix, &id) in &self.suffix_to_id {
-            let schars: Vec<char> = suffix.chars().collect();
-            let slen = schars.len();
-            if slen < len && best_plen + slen < len && slen > best_slen {
-                if chars[len - slen..] == schars[..] {
-                    best_suffix = Some(id);
-                    best_slen = slen;
-                }
-            }
-        }
-
-        // 3. Raiz = o que sobra
-        let root_len = len - best_plen - best_slen;
-        let best_root = if root_len > 0 {
-            let root_str: String = chars[best_plen..best_plen + root_len].iter().collect();
-            self.root_to_id.get(&root_str).copied()
-        } else {
-            None
-        };
-
-        (best_prefix, best_root, best_suffix)
+        let (p, r, s) = self.split(word);
+        (
+            p.and_then(|x| self.prefix_to_id.get(&x).copied()),
+            self.root_to_id.get(&r).copied(),
+            s.and_then(|x| self.suffix_to_id.get(&x).copied()),
+        )
     }
 
-    /// Embedding de palavra = XOR dos bits dos seus afixos
+    /// Embedding de palavra = XOR dos bits dos seus morfemas.
+    ///
+    /// Usa as strings (e não os IDs) para que uma raiz desconhecida também
+    /// contribua. Sem isso, duas palavras diferentes com os mesmos afixos
+    /// recebiam exatamente o mesmo código.
     pub fn word_embedding(&self, word: &str) -> u32 {
-        let (prefix, root, suffix) = self.decompose(word);
+        let (prefix, root, suffix) = self.split(word);
 
         let mut embedding: u32 = 0;
-
-        if let Some(id) = prefix {
-            if let Some(&bits) = self.affix_bits.get(&id) {
-                embedding ^= bits;
-            }
+        if let Some(p) = prefix {
+            embedding ^= self.affix_hash(&p);
         }
-        if let Some(id) = root {
-            if let Some(&bits) = self.affix_bits.get(&id) {
-                embedding ^= bits;
-            }
+        if !root.is_empty() {
+            embedding ^= self.affix_hash(&root);
         }
-        if let Some(id) = suffix {
-            if let Some(&bits) = self.affix_bits.get(&id) {
-                embedding ^= bits;
-            }
+        if let Some(s) = suffix {
+            embedding ^= self.affix_hash(&s);
         }
 
-        // Fallback: hash da palavra inteira
         if embedding == 0 {
-            let mut h: u32 = 0x811c9dc5;
-            for byte in word.bytes() {
-                h ^= byte as u32;
-                h = h.wrapping_mul(0x01000193);
-            }
-            embedding = h;
+            embedding = self.affix_hash(word);
         }
 
         embedding
@@ -415,8 +468,8 @@ impl AffixVocabulary {
 
     /// Similaridade morfológica: quantos afixos compartilham?
     pub fn morphological_similarity(&self, word1: &str, word2: &str) -> f32 {
-        let (p1, r1, s1) = self.decompose(word1);
-        let (p2, r2, s2) = self.decompose(word2);
+        let (p1, r1, s1) = self.split(word1);
+        let (p2, r2, s2) = self.split(word2);
 
         let mut score = 0.0f32;
         let mut total = 0.0f32;
@@ -427,7 +480,7 @@ impl AffixVocabulary {
 
         // Raiz: 0.50 (mais importante)
         total += 0.50;
-        if r1.is_some() && r1 == r2 { score += 0.50; }
+        if !r1.is_empty() && r1 == r2 { score += 0.50; }
 
         // Sufixo: 0.25
         total += 0.25;

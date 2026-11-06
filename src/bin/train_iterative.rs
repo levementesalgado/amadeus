@@ -1,99 +1,10 @@
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
+use amadeus::amadeus_m::compiler::Compiler;
 use amadeus::amadeus_m::token7::Token7;
-use amadeus::amadeus_m::hmm::{HmmPosTagger, TAG_SUBST, TAG_VERBO, TAG_ADJ, TAG_ART, TAG_ADV, TAG_PREP, TAG_CONJ, TAG_PONT};
 use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-
-struct SimpleCompiler {
-    lexicon: HashMap<String, (u32, u16, u8, u16)>,
-    roots: Vec<String>,
-    next_id: u32,
-    hmm: HmmPosTagger,
-}
-
-impl SimpleCompiler {
-    fn new() -> Self {
-        let mut c = Self {
-            lexicon: HashMap::new(),
-            roots: vec![String::new()],
-            next_id: 1,
-            hmm: HmmPosTagger::new(),
-        };
-        for p in &[",", ".", "!", "?", ";", ":", "—", "-", "\"", "(", ")", "..."] {
-            let morph = 6u16;
-            c.lexicon.insert(p.to_string(), (0, morph, 6, 0));
-        }
-        c
-    }
-
-    fn tokenize_sentences(text: &str) -> Vec<Vec<String>> {
-        text.split(|c| c == '.' || c == '!' || c == '?')
-            .filter(|s| s.trim().len() > 10)
-            .map(|sent| {
-                sent.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == ':' || c == '(' || c == ')')
-                    .filter(|w| !w.trim().is_empty())
-                    .map(|w| w.to_lowercase())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|words| words.len() >= 2)
-            .collect()
-    }
-
-    fn train_hmm(&mut self, text: &str) {
-        let sentences = Self::tokenize_sentences(text);
-        self.hmm.train(&sentences);
-    }
-
-    fn compile(&mut self, text: &str) -> Vec<Token7> {
-        let mut tokens = Vec::new();
-        let words: Vec<String> = text.split(|c: char| c.is_whitespace() || c == ',' || c == '.' || c == '!' || c == '?' || c == ';' || c == ':')
-            .filter(|w| !w.trim().is_empty())
-            .map(|w| w.to_lowercase())
-            .collect();
-        if words.is_empty() { return tokens; }
-        let tags = self.hmm.viterbi(&words);
-        for (i, w) in words.iter().enumerate() {
-            if let Some(&(id, morph, _class, style)) = self.lexicon.get(w) {
-                tokens.push(Token7::new(id, morph).with_style(style));
-                continue;
-            }
-            let tag = tags[i];
-            let (id, morph, _class, style) = self.register_word(w, tag);
-            tokens.push(Token7::new(id, morph).with_style(style));
-        }
-        tokens
-    }
-
-    fn register_word(&mut self, word: &str, tag: usize) -> (u32, u16, u8, u16) {
-        let id = self.next_id;
-        self.next_id += 1;
-        if id as usize >= self.roots.len() {
-            self.roots.resize(id as usize + 1, String::new());
-        }
-        self.roots[id as usize] = word.to_string();
-        let (class, morph_bits) = match tag {
-            TAG_SUBST => (0, (id as u16).wrapping_mul(0x9E37) & 0x00FF),
-            TAG_VERBO => (1, 0b0000_1000u16),
-            TAG_ADJ => (2, 0b0000_0100u16),
-            TAG_ART => (3, 0b0100_0000u16),
-            TAG_ADV => (4, 0b0000_0010u16),
-            TAG_PREP => (5, 0b0000_0011u16),
-            TAG_CONJ => (5, 0b0000_1100u16),
-            TAG_PONT => (6, 0u16),
-            _ => (0, (id as u16).wrapping_mul(0x9E37) & 0x00FF),
-        };
-        let style = word_style(id, class);
-        self.lexicon.insert(word.to_string(), (id, morph_bits | (class as u16), class, style));
-        (id, morph_bits | (class as u16), class, style)
-    }
-}
-
-fn word_style(id: u32, class: u8) -> u16 {
-    let hash = (id as u16).wrapping_mul(0x9E37).wrapping_add(class as u16 * 0x7C5);
-    hash & 0x3F
-}
 
 fn main() {
     println!("╔══════════════════════════════════════════════════════════╗");
@@ -137,8 +48,7 @@ fn main() {
 
     // ─── Compilar tokens ───
     println!("▸ Compilando tokens...");
-    let mut compiler = SimpleCompiler::new();
-    compiler.train_hmm(&all_text);
+    let mut compiler = Compiler::new("underworld");
 
     let sentences: Vec<&str> = all_text.split(|c| c == '.' || c == '!' || c == '?')
         .filter(|s| s.trim().len() > 10)

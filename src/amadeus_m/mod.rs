@@ -30,6 +30,8 @@ pub mod dual_loader;
 pub mod hmm;
 pub mod morph_vocab;
 pub mod rhetoric;
+pub mod semantics;
+pub mod phonetics;
 pub mod self_play;
 
 pub use config::AmadeusMConfig;
