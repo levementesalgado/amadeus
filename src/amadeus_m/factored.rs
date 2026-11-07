@@ -58,6 +58,54 @@ impl FactoredCube {
         for v in &mut self.views { v.train(tokens, clause_depths); }
     }
 
+    /// Estima os pesos das visões em held-out (M-step simples: cada visão
+    /// recebe massa proporcional à sua participação na mistura por token,
+    /// estilo EM de `em_train_lambdas_heldout`, com piso Dirichlet).
+    /// Sem isso os pesos ficam 1/3,1/3,1/3 — o tratado (§6.1) propõe
+    /// inferir os pesos por visão como o ganho escalar mais barato.
+    pub fn em_train_weights_heldout(&mut self, held: &[(Vec<Token7>, Vec<u8>)], iters: usize) {
+        if held.is_empty() || self.views.is_empty() { return; }
+        let k = self.views.len();
+        if self.weights.len() != k { self.weights = vec![1.0 / k as f32; k]; }
+        let smooth = 1e-10;
+        for _ in 0..iters.max(1) {
+            let mut gamma = vec![0.0f64; k];
+            for (toks, depths) in held {
+                for i in 1..toks.len() {
+                    let target = toks[i].lex;
+                    let mut num = 0.0f64;
+                    let mut ps = Vec::with_capacity(k);
+                    for (vi, v) in self.views.iter_mut().enumerate() {
+                        let w = self.weights[vi] as f64;
+                        let sum_uni = v.unigram_sum();
+                        let p = v.prob_lex_fast_with_sum(&toks[..i], &depths[..i], target, sum_uni).max(1e-12);
+                        ps.push(p);
+                        num += w * p;
+                        let _ = num; // (num recomputado abaixo por clareza)
+                    }
+                    let mut d = 0.0f64;
+                    for (vi, p) in ps.iter().enumerate() { d += self.weights[vi] as f64 * p; }
+                    d = d.max(smooth);
+                    for (vi, p) in ps.iter().enumerate() {
+                        gamma[vi] += (self.weights[vi] as f64 * p) / d;
+                    }
+                }
+            }
+            let sum_g: f64 = gamma.iter().sum();
+            if sum_g <= 0.0 { break; }
+            const PRIOR: f64 = 0.03;
+            let mut tot = 0.0f64;
+            let mut w_new = vec![0.0f64; k];
+            for vi in 0..k {
+                w_new[vi] = gamma[vi] / gamma.iter().sum::<f64>().max(1e-9) + PRIOR;
+                tot += w_new[vi];
+            }
+            if tot > 0.0 {
+                for vi in 0..k { self.weights[vi] = (w_new[vi] / tot) as f32; }
+            }
+        }
+    }
+
     /// Distribuição fatorada normalizada (antes de temperatura).
     pub fn lex_dist(&mut self, history: &[Token7], clause_depths: &[u8]) -> HashMap<u32, f32> {
         let mut out: HashMap<u32, f32> = HashMap::new();
@@ -193,6 +241,19 @@ mod tests {
         assert_eq!(f.views.len(), 3);
         assert_eq!(f.views[0].order, 4, "lex ordem 3–4");
         assert_eq!(f.views[1].order, 9, "classe ordem 6–9");
+    }
+    #[test]
+    fn pesos_por_visao_somam_um_apos_estimar() {
+        use crate::amadeus_m::token7::Token7;
+        let mut f = FactoredCube::new();
+        let toks: Vec<Token7> = (1..=30).map(|i| Token7::new(i, (i % 7) as u16)).collect();
+        let depths = vec![0u8; toks.len()];
+        f.train(&toks, &depths);
+        let held = vec![(toks.clone(), depths)];
+        f.em_train_weights_heldout(&held, 2);
+        let s: f32 = f.weights.iter().sum();
+        assert!((s - 1.0).abs() < 1e-4, "pesos pós-EM somam {s}: {:?}", f.weights);
+        assert!(f.weights.iter().all(|&w| w > 0.0));
     }
     #[test]
     fn train_e_prob_dentro_de_0_1() {

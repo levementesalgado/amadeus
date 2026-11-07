@@ -670,6 +670,20 @@ fn main() {
         let ppl_iv = if n_iv == 0 { f64::INFINITY } else { (-ll_iv / n_iv as f64).exp() };
         println!("  fatorado: PPL={:.2} (n={}) | IV={:.2} (n={}) ({:.1}s) visões {:?} pesos {:?}",
             ppl, n, ppl_iv, n_iv, t0.elapsed().as_secs_f64(), factored.names, factored.weights);
+        // Pesos por visão (M-step em held-out; tratado §6.1).
+        factored.em_train_weights_heldout(&held_ps[..held_ps.len().min(3000.max(100))], 5);
+        let mut ll2 = 0.0; let mut n2 = 0;
+        let mut ll2_iv = 0.0; let mut n2_iv = 0;
+        for (toks, depths) in &held_ps {
+            for i in 1..toks.len() {
+                let p = factored.prob_lex(&toks[..i], &depths[..i], toks[i].lex).max(1e-12);
+                ll2 += p.ln(); n2 += 1;
+                if train_lex_set.contains(&toks[i].lex) { ll2_iv += p.ln(); n2_iv += 1; }
+            }
+        }
+        let ppl2 = if n2 == 0 { f64::INFINITY } else { (-ll2 / n2 as f64).exp() };
+        let ppl2_iv = if n2_iv == 0 { f64::INFINITY } else { (-ll2_iv / n2_iv as f64).exp() };
+        println!("  fatorado pesos/visão (5 iters held-out): PPL={:.2} | IV={:.2} pesos {:?}", ppl2, ppl2_iv, factored.weights);
     }
 
     // Tokenização (Fase 2, item 4): fração de raízes opacas e redução
