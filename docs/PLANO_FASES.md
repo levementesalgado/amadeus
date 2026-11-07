@@ -12,22 +12,30 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 0 EM ANDAMENTO.** NÃO PARAR ATÉ TERMINAR AS FASES 0 E 1.
+**Status: FASE 0 CONCLUÍDA (2026-11-07).** NÃO PARAR ATÉ TERMINAR A FASE 1.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
+Resultados completos em `docs/FASE0_MEDICOES.md`.
 
-## Fase 0: medir antes de mexer — EM ANDAMENTO
+## Fase 0: medir antes de mexer — CONCLUÍDA
 
-- [ ] Separar held-out **por artigo** (não por frase, senão vaza).
-- [ ] Perplexidade **por palavra de superfície**. Invariante
+- [x] Separar held-out **por artigo** (não por frase, senão vaza).
+- [x] Perplexidade **por palavra de superfície**. Invariante
   `(lex, morph) → uma forma` permite `P(palavra) = P(lex) × P(morph|lex)`,
   comparação justa com n-gram.
-- [ ] Baselines no mesmo held-out: `controle_ngram` existente e 5-grama
+- [x] Baselines no mesmo held-out: `controle_ngram` existente e 5-grama
   Kneser-Ney modificado, se possível. Rodar AMADEUS com/sem `--sem-snn` e
   com cada dimensão desligada (ablação).
-- [ ] Taxa de OOV e proporção de hapax. SNN: top-1 em held-out contra a
+- [x] Taxa de OOV e proporção de hapax. SNN: top-1 em held-out contra a
   classe majoritária (os 93% em treino não dizem nada).
-- [ ] Testes de fumaça: todo token do prompt no léxico; os 1.000 tokens
+- [x] Testes de fumaça: todo token do prompt no léxico; os 1.000 tokens
   mais frequentes do corpus também.
+
+> Números-chave (300k treino, heldout 229 artigos, detalhados em
+> `docs/FASE0_MEDICOES.md`): KN IV 747,95 < AMADEUS palavra IV 6038,67;
+> OOV 12,41% (superfície) / 8,50% (lex); hapax 51,59%; SNN 73,06% vs
+> majoritária 36,42%; ablação: desligar `clause` melhora IV em −35364,
+> `syn_bin` −8901, 6 dimensões redundantes individualmente, `graph` +107.
+> Prompt dourado 2/6 e top-1000 678/1000 no GGUF confirmam o bug de léxico.
 
 ## Fase 1: correções baratas e de alto impacto — PENDENTE
 
