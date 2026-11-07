@@ -1,4 +1,4 @@
-# AMADEUS — README unificado (atualizado em 2026-11-05)
+# AMADEUS — README unificado (atualizado em 2026-11-07, Fase 3)
 
 > Documentação consolidada: todos os `.md` do repositório foram unificados neste
 > arquivo. O texto histórico foi reescrito para refletir o código atual; onde um
@@ -11,9 +11,12 @@ Amadeus é um motor de inferência **100% Rust, CPU-only**, com duas camadas:
 - **Caminho que funciona (AMADEUS-M):** compilador morfológico + gramática
   tabular (CUBO + T2/T3 + SNN) sobre sequências numéricas `Token7`. Não é rede
   neural tradicional, não usa retropropagação.
-- **Código de transformer:** presente em `src/model/`, `src/layers/`,
-  `src/sampler/`, `src/tokenizer/`, `src/quant/`, `src/main.rs`, mas **órfão** —
-  não há binário que o exercite. Números comparativos de custo estão na seção 10.
+- **Transformer (histórico):** código órfão movido para a branch
+  `transformer-orfao` (Fase 3, 2026-11-07): `src/model/`, `src/layers/`,
+  `src/sampler/`, `src/tokenizer/`, `src/main.rs`. `src/quant/` (GGUF) e
+  `src/tensor/` ficaram na `main` — são compartilhados com o AMADEUS-M.
+  Números comparativos de custo estão na seção 10 (binário reproduzível
+  na branch).
 
 Pipeline do AMADEUS-M:
 
@@ -149,8 +152,13 @@ STYLE(8) | CLAUSE(4) | ORTH(8) || GRAPH(32) | PHONETIC(8) | SEMANTIC(16) | livre
   em-dash é descompilado com espaço precedente.
 - Persistência: `save_state`/`load_state` com bloco `verb_inf_ending` ao final
   (arquivos antigos sem o bloco continuam carregando).
-- `underworld/` **não existe** no repo: `Compiler::new("underworld")` carrega
-  só pontuação; as raízes vêm do inventário embutido.
+- `underworld/` é só **seed** (40 palavras de exemplo: 8 arquivos × 5 em
+  `lingua/raizes/*.txt` — `o/a/os/as/um`, `casa/mão/livro/água/tempo`,
+  `ser/ter/fazer/ir/dizer`, …). `Compiler::new("underworld")` carrega esses
+  seeds e, em seguida, o **inventário embutido** (`morph_vocab.rs`):
+  a fonte primária de raízes é o inventário, não os arquivos.
+  Ver `docs/FASE3_HIGIENE.md` §1 (inclui colisão de ids 1–5 entre os
+  arquivos, arquivada como lacuna).
 
 Inventário embutido atual (`morph_vocab.rs`, contagem direta do fonte):
 **84 prefixos, 217 sufixos, 521 raízes** no fonte (o `mede_compiler` historicamente
@@ -220,10 +228,13 @@ Diagramas (tokenização de bits, memória, geração e UML), em SVG/PNG e Merma
 | T2+ | `(avô.morph, avô.style, curr_class)` | `morph, style` | concordância a 2 saltos (0.4 avô + 0.6 head) |
 | T3 | `(morph, syn_func, style)` → `class` → `lex` | `lex` | seleção lexical, 5 níveis de fallback |
 
-Outros componentes: `SNN` (spiking 7 outputs POS + STDP, ~82,8% top-1
-histórico), `EmbeddingCompressor` (4096D → GRAPH 32-bit), `DualGgufLoader`,
-`ConsciousnessState`, `CollatzOscillator` (seed 27, par=originalista,
-ímpar=vanguardista), `PedagogicalLoop` + comando `/porque`, `Teacher`,
+Outros componentes: `SNN` (spiking 7 outputs POS + STDP; 82,8% top-1 é
+histórico da v6 — medido em held-out por artigo na Fase 0: **73,06% vs
+36,42%** majoritária; a SNN **não aparece** na PPL de cláusula, só repondera
+T3 em `generate_with_snn`), `EmbeddingCompressor` (4096D → GRAPH 32-bit),
+`DualGgufLoader`, `ConsciousnessState`, `CollatzOscillator` (seed 27,
+par=originalista, ímpar=vanguardista — existe no código, mas só regula
+`ConsciousnessState`/`Constitution`; **fora** da PPL/CUBO medida), `PedagogicalLoop` + comando `/porque`, `Teacher`,
 `Agnes` (LLM pedagoga via API), `Constitution`, `Friction`, `SyntaxAST`,
 `hierarchical` (4 CUBOs oração/sentença/parágrafo/texto), `pcfg`,
 `hmm`, `rhetoric`, `underworld`, `multicode`, `habit`, `recall`,
@@ -238,10 +249,14 @@ histórico), `EmbeddingCompressor` (4096D → GRAPH 32-bit), `DualGgufLoader`,
 - Origem da raiz no corpus embutido: ~7,6% exata, ~10,1% variante, ~29,0%
   inventário, 43,7% opaca — é a principal alavanca de cobertura atual.
 - Identidade: 238 formas distintas → 210 lex distintos (≈11,8% de redução).
+- `harness_medicao`/`mede_cubo` leem `/proc` para RSS (objetificação de
+  medição). O núcleo de inferência (`amadeus_m`) não usa `/proc`.
 
 ### 10.2 Hipercubo vs. transformer (custo, não qualidade)
 
-Mesmo hardware (4 cores, i5 540, 5,7 GB RAM), 500 tokens, pesos aleatórios:
+Mesmo hardware (4 cores, i5 540, 5,7 GB RAM), 500 tokens, pesos aleatórios.
+Binário `baseline_transformer` preservado na branch `transformer-orfao`
+(Fase 3); os números abaixo são a tabela histórica medida.
 
 | | tok/s | CPU | uso | tok/s por core | RAM |
 |---|---|---|---|---|---|
@@ -274,8 +289,8 @@ cargo run --release --bin agnes_train                # LLM pedagoga (API key)
 cargo run --release --bin harness_medicao            # afinidade, RAM/disco, sondas
 cargo run --release --bin mede_compiler              # origem/raiz, round-trip, vizinhança
 cargo run --release --bin mede_cubo                  # custo do CUBO
-cargo run --release --bin baseline_transformer       # custo transformer (baseline)
 cargo run --release --bin controle_ngram             # controle n-gram
+# `baseline_transformer` (custo transformer) está na branch `transformer-orfao`
 cargo run --release --bin diagnose_chave             # diagnóstico da chave canônica
 ```
 
@@ -294,9 +309,8 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
 
 | Lacuna | Impacto | Onde |
 |---|---|---|
-| Transformer órfão | ~1,3 mil linhas sem binário | `src/model/`, `src/layers/`, `src/sampler/`, `src/tokenizer/`, `src/quant/`, `src/main.rs` |
-| `main.rs` não tokeniza prompt | prompt vira byte cru | `src/main.rs` |
-| Corpus Underworld vazio | compilador sem raízes externas | `training/empty_underworld/` |
+| Transformer órfão | ~1,1 mil linhas sem binário (movido) | branch `transformer-orfao` (Fase 3) |
+| `underworld/` é só seed | 40 palavras + colisão de ids 1–5 entre arquivos | `underworld/lingua/raizes/`, `FASE3_HIGIENE.md` §1 |
 | Regência exata | heuristicamente estrutural hoje | `syntax.rs` (pretende tabela lexical) |
 | Agente da passiva com grafia `por` | heurística verbo+prep+nome | `syntax.rs` |
 | Mesóclise completa | só marca o subtipo; não gera nova forma | `compiler.rs::subtype_of` |
@@ -323,13 +337,16 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
 ## 14. Estrutura de diretórios
 
 ```text
-underworld/                  # (não existe no repo; carregado se presente)
+underworld/                  # seed (40 palavras; ver FASE3_HIGIENE §1)
   lingua/raizes/             # CSV: substantivos, verbos, adjetivos, …
   lingua/morfologia/         # flexoes, sufixos, composicao
   lingua/sintaxe/            # termos, acessorios, oracoes, relacoes
 src/amadeus_m/               # AMADEUS-M (compiler, token7, hypercube, …)
 src/bin/                     # binários (ver seção 11)
-src/model/, src/layers/, src/sampler/, src/tokenizer/, src/quant/
+src/quant/                   # GGUF (compartilhado com o AMADEUS-M)
+src/tensor/                  # ops tensoriais (compartilhado com o AMADEUS-M)
+# src/model/, src/layers/, src/sampler/, src/tokenizer/, src/main.rs:
+# transformer histórico, na branch `transformer-orfao`
 tests/                       # gguf_*, shard_*, chave_canonica, grammar_load
 ```
 
