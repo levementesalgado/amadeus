@@ -42,6 +42,17 @@ pub fn min_cand_count() -> f32 {
     std::env::var("AMADEUS_MIN_CAND").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0)
 }
 
+/// Suporte mínimo para uma ordem entrar com peso cheio (backoff).
+/// `support = min(1, sum/MIN_SUPPORT)`; ordens de contexto único ficam
+/// com peso reduzido. Varredura escalar no uniformizado (Fase 4B):
+/// IV 695 (3) → 653 (8) → 604 (100) → 601 (200) → 606 (500);
+/// por faixa IV 966 (3) → 717 (100) → 634 (500, rara 125k).
+/// Default 500: melhor retorno na métrica de produção (por faixa);
+/// base/fatorado ficam no ruído entre 100 e 500.
+pub fn min_support() -> f32 {
+    std::env::var("AMADEUS_MIN_SUPPORT").ok().and_then(|v| v.parse().ok()).unwrap_or(500.0)
+}
+
 pub fn pack8d(t: &Token7, clause_depth: u8) -> u128 {
     pack8d_masked(t, clause_depth, DIM_ALL)
 }
@@ -604,6 +615,7 @@ impl HyperCube {
     pub fn prob_lex_fast_with_sum(&mut self, history: &[Token7], clause_depths: &[u8], target: u32, sum_unigram: f32) -> f64 {
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
+        let min_sup = min_support();
         let kn_disc = self.kn_discount;
         let mut numerator = 0.0f64;
         let mut denom = 0.0f64;
@@ -617,8 +629,7 @@ impl HyperCube {
             if lam <= 0.0 { continue; }
             if let Some(view) = self.lookup_ctx(&ctx) {
                 if view.sum > 0.0 {
-                    const MIN_SUPPORT: f32 = 3.0;
-                    let support = (view.sum / MIN_SUPPORT).min(1.0);
+                    let support = (view.sum / min_sup).min(1.0);
                     let w = (lam * support) as f64;
                     if w <= 0.0 { continue; }
                     denom += w;
@@ -669,6 +680,7 @@ impl HyperCube {
         let mut dist: HashMap<u32, f32> = HashMap::new();
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
+        let min_sup = min_support();
         let kn_disc = self.kn_discount;
 
         let max_n = self.order.min(history.len());
@@ -696,8 +708,7 @@ impl HyperCube {
                     // unigram global zerado, a geracao travava em 1 token
                     // porque nao havia fallback; aqui o fallback e a ordem-1
                     // (bigrama de ultima palavra), que e local e faz sentido.
-                    const MIN_SUPPORT: f32 = 3.0;
-                    let support = (sum / MIN_SUPPORT).min(1.0);
+                    let support = (sum / min_sup).min(1.0);
                     for (lex, count) in items {
                         // Poda de candidatos raros (Fase 1): contagem < mínima
                         // não entra na distribuição (hapax de contexto único).
