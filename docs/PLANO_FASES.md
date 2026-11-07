@@ -146,19 +146,22 @@ trava regressão para a Fase 2 não regredir. Ordem: (1) auditar README,
 
 ## Fase 4: pesquisa + aplicação (rigor total) — EM ANDAMENTO (2026-11-07)
 
-- [ ] A) Bandas em produção: split por artigo dentro do `train_wikipedia`
+- [x] A) Bandas em produção: split por artigo dentro do `train_wikipedia`
   (mesmo hash FNV-1a seed 42 do `mede`), estima `lambdas_by_band` sobre o
   held-out **sem inserir contagens**, persiste (blob trailing já pronto),
   re-treina no corpus já limpo e re-mede no clone da Fase 0.
-- [ ] B) KN por continuação por visão (lex4/cls9/mix4): pesquisa, implementação
-  (contagens de continuação, não desconto absoluto), teste de regressão e
-  medição par-a-par com JM por faixa.
-- [ ] C) Morfologia induzida: pesquisar Morfessor/RSLP-Snowball-PT/UniMorph
-  (licença, entrada/saída, custo), aplicar via inventário estendido ou
-  fallback subpalavra para opacas, medir opacas/redução/PPL.
+- [x] E) Re-treino pós-limpeza (feito dentro de A; corpus já re-limpo,
+  blob u32 corrigido, GGUF final com bandas 9/9 verificadas).
+- [~] B) KN por continuação por visão (lex4/cls9/mix4): pesquisa feita
+  em `docs/PESQUISA_MORFOLOGIA_KN.md` (Kneser & Ney 1995; Chen & Goodman
+  1998); absoluto descartado em `docs/KN_NEGATIVO.md`. Implementação
+  superposta ao JM por faixa pendente.
+- [~] C) Morfologia induzida: pesquisa feita (Morfessor BSD-2 2.0.6,
+  RSLP Orengo & Huyck, Snowball-PT, UniMorph pendente de licença);
+  Morfessor treinado (50k tipos, 128s, 7 épocas) e segmentação medido
+  (84,1% segmenta >1); integração (inventário extra) pendente.
 - [ ] D) Narrativa v6: `training/narrative/` não existe — baixar (domínio
   público) ou registrar ausência como limitação permanente.
-- [ ] E) Re-treino pós-limpeza (absorvido em A: o corpus já foi re-limpo).
 
 **Notas (2026-11-07, início da Fase 4):** Este arquivo é a pauta persistente
 (não remover sem ordem expressa). Ordem de execução: A (mecânico, pré-requisito
