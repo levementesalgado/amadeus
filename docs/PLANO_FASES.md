@@ -12,7 +12,7 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 2 CONCLUÍDA (código; KN por visão e Morfessor pendentes) (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
+**Status: FASE 3 EM ANDAMENTO (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
@@ -83,7 +83,7 @@ Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTAD
 8. Corpus: script de reservoir sampling sobre o dump 2,6 GB + filtro
    textual + mistura narrativa; registrar seed e contagens.
 
-## Fase 2: revisão de arquitetura — EM ANDAMENTO (pós Fase 0/1)
+## Fase 2: revisão de arquitetura — CONCLUÍDA (código; KN por visão e Morfessor pendentes)
 
 1. **Contexto fatorado** (Bilmes & Kirchhoff): várias visões interpoladas —
    Lex puro ordem 3–4; sequência classe/syn_func/morph ordens 6–9 (denso,
@@ -115,7 +115,7 @@ em `TripleGrammar` (train/save/load GGUF `factored.*.blob`, `generate_two_phase`
 94,7% (49732/52538, redução só 8,0%) — Morfessor/RSLP/OpenMorph pendentes;
 (5) ordens por visão fixadas (lex 4, cls 9).
 
-## Fase 3: higiene — NÃO INICIADO
+## Fase 3: higiene — EM ANDAMENTO (2026-11-07)
 
 - [ ] Conciliar README vs relato: `underworld/`, inventário embutido
   (521 raízes) ou `underworld/lingua/raizes/*.txt`? Desatualizado afeta OOV.
@@ -126,6 +126,16 @@ em `TripleGrammar` (train/save/load GGUF `factored.*.blob`, `generate_two_phase`
   histórico git preserva.
 - [ ] Regressão: held-out PPL, soma de lambdas = 1 sem subnormais
   (já visto `1e-45`/`0.0`), prompt dourado da Fase 0.
+
+**Notas de implementação (2026-11-07, início da Fase 3):**
+Este arquivo é a pauta persistente (não remover sem ordem expressa).
+Fase 3 não mede qualidade nova: fecha divergências documento↔código e
+trava regressão para a Fase 2 não regredir. Ordem: (1) auditar README,
+`Compiler::new("underworld")`, `underworld/lingua/raizes/*.txt` e
+`RELATO_SAIDAS.md` num relatório único; (2) localizar `CollatzOscillator`,
+`/proc`, SNN 7 saídas no artigo vs SNN medida (`snn.rs`/`triple_grammar.rs`);
+(3) localizar o transformer órfão e mover para branch sem apagar histórico;
+(4) teste de regressão automatizado (PPL, soma lambdas, prompt dourado).
 
 ## Perguntas da lousa restantes
 
