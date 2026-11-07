@@ -612,7 +612,7 @@ impl Compiler {
                     let parts: Vec<&str> = line.splitn(4, ',').collect();
                     if parts.len() < 4 { continue; }
                     let form = parts[1].trim().to_lowercase();
-                    let root_id: u32 = parts[2].trim().parse().unwrap_or(0);
+                    let root_id: u32 = self.root_to_id.get(&form).copied().or_else(|| self.lexicon.get(&form).map(|v| v.0)).unwrap_or_else(|| self.next_id);
                     let bits_str = parts[3].trim();
                     let class = self
                         .lexicon
@@ -621,12 +621,13 @@ impl Compiler {
                         .unwrap_or_else(|| guess_class(&form));
                     let morph = old_bits_to_morph(bits_str, class);
                     let style = word_style(root_id, class);
-                    self.register_form(form, root_id, morph, class, style);
-                    if let Some(root) = self.roots.get(root_id as usize).cloned() {
-                        if !root.is_empty() {
-                            self.root_to_id.entry(root).or_insert(root_id);
-                        }
+                    if self.root_to_id.get(&form).is_none() && self.lexicon.get(&form).is_none() {
+                        self.roots.push(form.clone());
+                        self.root_to_id.insert(form.clone(), root_id);
+                        self.lemma.insert(root_id, form.clone());
+                        self.next_id += 1;
                     }
+                    self.register_form(form, root_id, morph, class, style);
                 }
             }
         }
@@ -641,23 +642,24 @@ impl Compiler {
                 if line.is_empty() || line.starts_with('#') { continue; }
                 let parts: Vec<&str> = line.splitn(4, ',').collect();
                 if parts.len() < 4 { continue; }
-                let id: u32 = parts[0].trim().parse().unwrap_or(0);
                 let raiz = parts[1].trim().to_lowercase();
                 let class = pos_to_class(parts[2].trim());
                 let bits_str = parts[3].trim();
                 let morph = old_bits_to_morph(bits_str, class);
-
-                if id as usize >= self.roots.len() {
-                    self.roots.resize(id as usize + 1, String::new());
-                }
-                self.roots[id as usize] = raiz.clone();
+                // O id do arquivo é IGNORADO: os 8 arquivos reusavam 1–5,
+                // colidindo `ser`/`casa`/`o`/`de`/`e` no mesmo lexema
+                // (diagnosticado na re-medição pós-14M: "o"/"grande" fora
+                // do `lex_forms` por perderem o canônico de ids 1–2).
+                // Ids são sequenciais e únicos por raiz.
+                let id = self.next_id;
+                self.roots.push(raiz.clone());
                 let style = word_style(id, class);
                 if !self.lexicon.contains_key(&raiz) {
                     self.lexicon.insert(raiz.clone(), (id, morph, class, style));
                 }
-                self.root_to_id.entry(raiz.clone()).or_insert(id);
-                self.lemma.entry(id).or_insert(raiz);
-                if id >= self.next_id { self.next_id = id + 1; }
+                self.root_to_id.insert(raiz.clone(), id);
+                self.lemma.insert(id, raiz);
+                self.next_id += 1;
             }
         }
     }
@@ -1006,7 +1008,10 @@ impl Compiler {
         while let Some(ch) = chars.next() {
             // `'` é separador (Fase 1), não parte do token: "sha'are" vira
             // "sha" + "'" + "are" em vez de um léxico próprio.
-            if ch.is_alphabetic() {
+            // Dígitos agrupam ("2010" é um token): com só `is_alphabetic`
+            // cada dígito virava um token e números nunca entravam no
+            // léxico (37/1000 top-1000 ausentes em `lexicon.all`).
+            if ch.is_alphanumeric() {
                 current.push(ch);
             } else if ch == '-' && !current.is_empty()
                 && chars.peek().is_some_and(|c| c.is_alphanumeric())
