@@ -34,6 +34,11 @@ def limpar(texto: str) -> str:
     t = re.sub(r"<nowiki[^>]*>.*?</nowiki>", " ", t, flags=re.S | re.I)
     t = re.sub(r"<!--.*?-->", " ", t, flags=re.S)
     t = re.sub(r"<[^>]+>", " ", t)
+    # Atributos residuais de <table>/<infobox> sem tags (RESAMPLE_UNIFORME):
+    # `align="left"`, `style="..."`, `class="..."`, `width=5`, `categoria:...`
+    t = re.sub(r"(?i)\b(?:align|style|class|width|height|valign|bgcolor|colspan|rowspan)=\"[^\"]*\"", " ", t)
+    t = re.sub(r"(?i)\b(?:align|style|class|width|height|valign|bgcolor|colspan|rowspan)=[^\s\"']+", " ", t)
+    t = re.sub(r"(?i)\bcategoria:[^\s]*", " ", t)
     t = re.sub(r"\{\{.*?\}\}", " ", t, flags=re.S)
     t = re.sub(r"\[\[(?:[^\|\]]*\|)?([^\]]+)\]\]", r"\1", t)
     t = re.sub(r"\[\[|\]\]", " ", t)
