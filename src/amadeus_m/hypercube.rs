@@ -161,7 +161,7 @@ impl HyperCube {
             spill_enabled: false,
             pending: CtxTable::new(),
             scratch: Vec::new(),
-            spill_threshold: 2_000_000,
+            spill_threshold: std::env::var("AMADEUS_SPILL_THRESHOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000_000),
             dim_mask: DIM_ALL,
             kn_discount: std::env::var("AMADEUS_KN_DISCOUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
