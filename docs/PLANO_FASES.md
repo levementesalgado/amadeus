@@ -12,13 +12,11 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 4 (RIGOR TOTAL) EM ANDAMENTO (2026-11-07).** Fases 0–3 +
+**Status: FASE 4 FECHADA NO QUE É MECÂNICO (2026-11-07).** Fases 0–3 +
 re-treino v5 + resample + pesos por faixa + KN absoluto descartado +
-re-clean dos 13 artefatos + bandas em produção + morfologia induzida
-(1.074 raízes, opacas 95,1%→94,6%) CONCLUÍDOS. Ganhos escalares
-(`docs/GAINS_ESCALARES.md`): `MIN_SUPPORT` 3→**500** (IV 695→606, por
-faixa →634, rara 207k→125k). **Fase 4 (esta):** A/E ✅, C ✅; B
-continuação pesquisado, implementação pendente; D narrativa sem corpus.
+re-clean + bandas em produção + morfologia induzida (1.074 raízes) +
+`MIN_SUPPORT` 3→500 + pesos por visão (≈0) + continuação mínima
+(negativa, 606→614) CONCLUÍDOS. D (narrativa) sem corpus no disco.
 NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
