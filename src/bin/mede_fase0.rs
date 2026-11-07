@@ -633,6 +633,22 @@ fn main() {
         let ((pf, nf), (pm, nm), (pr, nr)) = eval_amadeus_iv_by_band(&mut frozen, &held_ps, &train_lex_set, &lex_counts);
         println!("  IV por faixa (com lambdas held-out): freq(≥100) PPL={:.2} (n={}) | med(10-99) PPL={:.2} (n={}) | rara(1-9) PPL={:.2} (n={})",
             pf, nf, pm, nm, pr, nr);
+        // Pesos por faixa (modelo): estima 3 vetores e re-avalia.
+        frozen.em_train_lambdas_heldout_by_band(&held_ps[..held_ps.len().min(3000.max(100))], 3);
+        if let Some(bands) = &frozen.lambdas_by_band {
+            for (name, b) in [("freq", &bands[0]), ("med", &bands[1]), ("rara", &bands[2])] {
+                let s: f32 = b.iter().sum();
+                println!("  lambdas por faixa {} (soma {:.6}): {:?}", name, s,
+                    b.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
+            }
+            let (ppl_band, _, _) = eval_amadeus_precomputed(&mut frozen, &held_ps);
+            let (ppl_band_iv, _) = eval_amadeus_iv(&mut frozen, &held_ps, &train_lex_set);
+            println!("  por faixa (estimado em held-out): PPL={:.2} | IV={:.2} (vs global held-out IV={:.2})",
+                ppl_band, ppl_band_iv, ppl_post_iv);
+            let ((bf, bnf), (bm, bnm), (br, bnr)) = eval_amadeus_iv_by_band(&mut frozen, &held_ps, &train_lex_set, &lex_counts);
+            println!("  IV por faixa (pesos por faixa): freq PPL={:.2} (n={}) | med PPL={:.2} (n={}) | rara PPL={:.2} (n={})",
+                bf, bnf, bm, bnm, br, bnr);
+        }
     }
 
     // Contexto fatorado (Fase 2): visões lex(4) + cls(9) + mix(4)
