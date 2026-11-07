@@ -64,6 +64,19 @@ fn arg_usize2(nome: &str) -> Option<usize> {
 fn arg_flag(nome: &str) -> bool {
     std::env::args().any(|a| a == nome)
 }
+fn arg_str(nome: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let prefix = format!("{nome}=");
+    for (i, a) in args.iter().enumerate() {
+        if a == nome {
+            return args.get(i + 1).cloned();
+        }
+        if let Some(v) = a.strip_prefix(&prefix) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
 
 // ─── corpus helpers (mesma montagem de train_wikipedia) ───
 fn strip_gutenberg(text: &str) -> String {
@@ -377,9 +390,11 @@ fn main() {
     println!("heldout-frac={} | max-train-tokens={} | ablate-tokens={} | order={}", cfg.heldout_frac, cfg.max_train_tokens, cfg.ablate_tokens, cfg.order);
 
     // ── 1. Carrega e divide por artigo ──
-    let wiki_dir = "training/wikipedia";
+    let wiki_dir = arg_str("--wiki-dir").unwrap_or_else(|| "training/wikipedia".to_string());
+    let gguf_path = arg_str("--gguf").unwrap_or_else(|| "training/wikipedia_grammar.gguf".to_string());
+    println!("wiki={} | gguf={}", wiki_dir, gguf_path);
     let mut articles: Vec<(String, String)> = Vec::new();
-    if Path::new(wiki_dir).exists() {
+    if Path::new(&wiki_dir).exists() {
         for e in fs::read_dir(wiki_dir).unwrap().flatten() {
             let p = e.path();
             if p.extension().map(|x| x == "txt").unwrap_or(false) {
@@ -691,7 +706,7 @@ fn main() {
     println!("▸ SNN — heldout top-1 vs classe majoritária...");
     {
         let mut g = TripleGrammar::new(3);
-        if g.load_gguf("training/wikipedia_grammar.gguf").is_ok() {
+        if g.load_gguf(&gguf_path).is_ok() {
             if let (Some(net), Some(enc)) = (&mut g.snn, &g.snn_enc) {
                 let mut rng = fastrand::Rng::with_seed(7);
                 let mut correct = 0usize;
@@ -727,7 +742,7 @@ fn main() {
     {
         let prompt = "o Brasil é um país grande";
         let mut g = TripleGrammar::new(3);
-        match g.load_gguf("training/wikipedia_grammar.gguf") {
+        match g.load_gguf(&gguf_path) {
             Ok(_) => {
                 let forms: HashSet<String> = g.lex_forms.iter().filter(|f| !f.is_empty()).map(|f| f.to_lowercase()).collect();
                 let all_forms: HashSet<String> = g.form_to_id.keys().map(|f| f.to_lowercase()).collect();

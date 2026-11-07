@@ -190,15 +190,15 @@ fn main() {
     // ─── FASE 1: Coletar textos ───
     println!("▸ FASE 1: Coletando textos...");
 
-    let wiki_dir = "training/wikipedia";
-    let narrative_dir = "training/narrative";
+    let wiki_dir = arg_str("--wiki-dir").unwrap_or_else(|| "training/wikipedia".to_string());
+    let narrative_dir = arg_str("--narrative-dir").unwrap_or_else(|| "training/narrative".to_string());
     let mut all_text = String::new();
     let mut file_count = 0;
     let mut wiki_chars = 0usize;
     let mut narrative_chars = 0usize;
 
     // Carregar Wikipédia
-    if Path::new(wiki_dir).exists() {
+    if Path::new(&wiki_dir).exists() {
         println!("  📚 Wikipédia:");
         for entry in fs::read_dir(wiki_dir).unwrap().flatten() {
             let path = entry.path();
@@ -224,7 +224,7 @@ fn main() {
     }
 
     // Carregar narrativos
-    if Path::new(narrative_dir).exists() {
+    if Path::new(&narrative_dir).exists() {
         println!("  📖 Narrativos (romances):");
         for entry in fs::read_dir(narrative_dir).unwrap().flatten() {
             let path = entry.path();
@@ -665,14 +665,14 @@ fn main() {
     // ─── FASE 8: Salvar ───
     println!("▸ FASE 8: Salvando gramática treinada...");
 
-    let bin_path = "training/wikipedia_grammar.bin";
-    let gguf_path = "training/wikipedia_grammar.gguf";
+    let bin_path = arg_str("--out-bin").unwrap_or_else(|| "training/wikipedia_grammar.bin".to_string());
+    let gguf_path = arg_str("--out-gguf").unwrap_or_else(|| "training/wikipedia_grammar.gguf".to_string());
 
-    grammar.save(bin_path).unwrap();
-    println!("  BIN: {} bytes", fs::metadata(bin_path).unwrap().len());
+    grammar.save(&bin_path).unwrap();
+    println!("  BIN: {} bytes", fs::metadata(&bin_path).unwrap().len());
 
-    grammar.save_gguf(gguf_path, &compiler.lexicon, &compiler.roots).unwrap();
-    println!("  GGUF: {} bytes", fs::metadata(gguf_path).unwrap().len());
+    grammar.save_gguf(&gguf_path, &compiler.lexicon, &compiler.roots).unwrap();
+    println!("  GGUF: {} bytes", fs::metadata(&gguf_path).unwrap().len());
 
     println!();
 
