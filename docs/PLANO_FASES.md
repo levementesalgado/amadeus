@@ -12,7 +12,7 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 1 CONCLUÍDA (código; re-treino 14M pendente) (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
+**Status: FASE 2 EM ANDAMENTO (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
@@ -83,7 +83,7 @@ Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTAD
 8. Corpus: script de reservoir sampling sobre o dump 2,6 GB + filtro
    textual + mistura narrativa; registrar seed e contagens.
 
-## Fase 2: revisão de arquitetura — NÃO INICIADO (aguarda Fase 0/1)
+## Fase 2: revisão de arquitetura — EM ANDAMENTO (pós Fase 0/1)
 
 1. **Contexto fatorado** (Bilmes & Kirchhoff): várias visões interpoladas —
    Lex puro ordem 3–4; sequência classe/syn_func/morph ordens 6–9 (denso,
@@ -100,6 +100,19 @@ Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTAD
    opacas, `<unk>` com classe.
 5. **Ordem máxima útil:** lex 3–4 com este corpus; ordens altas só nas
    visões de classe.
+
+**Notas de implementação (2026-11-07, início da Fase 2):**
+Este arquivo é a pauta persistente (não remover sem ordem expressa).
+Fase 1 já entregou: `form_to_id`+`<unk>`, explore ponderado, poda `cnt<2`,
+unigram linear, Hamming 0,75, lex 24 bits, lambdas held-out, reservoir
+script. Fase 2 parte da pergunta 6 da lousa: a chave única conjuntiva
+não resolve — é preciso fatorar o contexto.
+Ordem de ataque: (1) `FactoredCube` com visões — lex ordem 4, classe/morph
+ordem 9, mista — cada uma com seu `HyperCube`/`dim_mask` e interpolação
+normalizada; medir em `mede_fase0` antes do gerador; (2) duas fases
+(classe→máscara T2/T3→lex) em `TripleGrammar::generate`; (3) KN por visão;
+(4) estudo de tokenização (contagem de opacas, Morfessor/RSLP) sem quebrar
+raiz+morph; (5) fixar ordens por visão.
 
 ## Fase 3: higiene — NÃO INICIADO
 
