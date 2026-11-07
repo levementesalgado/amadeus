@@ -284,6 +284,22 @@ impl AffixVocabulary {
             v.register_affix(root, "root");
         }
 
+        // Inventário induzido (Morfessor, Fase 4C): raízes extras via
+        // `AMADEUS_EXTRA_ROOTS` (caminho do arquivo, uma raiz por linha,
+        // dedup pelos `register_affix`). Sem a var, só built-ins.
+        if let Ok(path) = std::env::var("AMADEUS_EXTRA_ROOTS") {
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                let mut n = 0usize;
+                for line in content.lines() {
+                    let r = line.trim().to_lowercase();
+                    if r.is_empty() || r.starts_with('#') || r.len() < 3 { continue; }
+                    v.register_affix(&r, "root");
+                    n += 1;
+                }
+                eprintln!("  AMADEUS_EXTRA_ROOTS: {} raízes extras ({})", n, path);
+            }
+        }
+
         v.generate_affix_bits();
         v
     }
