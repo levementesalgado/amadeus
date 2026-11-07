@@ -65,6 +65,9 @@ pub struct TripleGrammar {
     /// daí `o/um` fora do léxico após 14M. `form_to_id` persiste o mapa
     /// completo (`amadeus.lexicon.all`).
     pub form_to_id: HashMap<String, (u32, u16)>,
+    /// Visões fatoradas (Fase 2): lex4 + cls9 + mix4. `None` = modelo sem
+    /// fatorado (GGUF antigo); geração cai para a cláusula única.
+    pub factored: Option<crate::amadeus_m::factored::FactoredCube>,
 }
 
 impl TripleGrammar {
@@ -107,6 +110,7 @@ impl TripleGrammar {
             cohesion_alpha: 0.4,
             lex_forms: Vec::new(),
             form_to_id: HashMap::new(),
+            factored: None,
         }
     }
 
@@ -1006,6 +1010,17 @@ impl TripleGrammar {
 
         // Treinar hipercubo hierárquico
         self.hier.train(tokens);
+
+        // Visões fatoradas (Fase 2): treino incremental por fragmento,
+        // mesma preparação (deps+profundidades) do hier.
+        if self.factored.is_none() {
+            self.factored = Some(crate::amadeus_m::factored::FactoredCube::new());
+        }
+        {
+            let parsed = assign_dependencies(tokens);
+            let depths = Self::compute_clause_depths(&parsed);
+            if let Some(f) = self.factored.as_mut() { f.train(&parsed, &depths); }
+        }
     }
 
     // ─── Refinamento T2/T3 sobre um lex predito ───
@@ -1211,6 +1226,29 @@ impl TripleGrammar {
         let mut out = seed.to_vec();
         for tok in raw.iter().skip(seed.len()) {
             let refined = self.refine_token(&out, tok.lex);
+            out.push(refined);
+            if refined.lex == 0 { break; }
+        }
+        out
+    }
+
+    /// Geração em duas fases (Fase 2, Brown): visão de classe escolhe o slot,
+    /// o lex é amostrado entre os candidatos compatíveis. Sem `factored`
+    /// (GGUF antigo), cai para `generate`.
+    pub fn generate_two_phase(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
+        if self.factored.is_none() { return self.generate(seed, max_len); }
+        let mut out = seed.to_vec();
+        let temp = self.temperature.max(0.01);
+        let explore = self.exploration_rate;
+        for _ in 0..max_len {
+            let syn_history = if out.len() >= 2 { assign_dependencies(&out) } else { out.clone() };
+            let clause_depths = Self::compute_clause_depths(&syn_history);
+            let lex = match self.factored.as_mut() {
+                Some(f) => f.sample_two_phase(&syn_history, &clause_depths, temp, explore, &mut self.rng, &self.lex_to_class),
+                None => 0,
+            };
+            if lex == 0 { break; }
+            let refined = self.refine_token(&out, lex);
             out.push(refined);
             if refined.lex == 0 { break; }
         }
@@ -1788,6 +1826,15 @@ impl TripleGrammar {
         sections.push(("cubo.paragraph.blob", Self::serialize_cubo_blob(&self.hier.paragraph)));
         sections.push(("cubo.text.blob", Self::serialize_cubo_blob(&self.hier.text)));
 
+        // Fatorado (Fase 2): 3 visões persistidas como blobs independentes.
+        if let Some(f) = self.factored.as_ref() {
+            if f.views.len() >= 3 {
+                sections.push(("factored.lex.blob", Self::serialize_cubo_blob(&f.views[0])));
+                sections.push(("factored.cls.blob", Self::serialize_cubo_blob(&f.views[1])));
+                sections.push(("factored.mix.blob", Self::serialize_cubo_blob(&f.views[2])));
+            }
+        }
+
         // SNN weights (se disponível)
         let has_snn = self.snn.is_some();
         if let Some(ref snn) = self.snn {
@@ -2077,6 +2124,24 @@ impl TripleGrammar {
         }
         if let Some(raw) = read_tensor("cubo.text.blob") {
             Self::read_cubo_blob(raw, &mut self.hier.text);
+        }
+
+        // Fatorado (Fase 2): reconstrói as 3 visões se persistidas.
+        if read_tensor("factored.lex.blob").is_some() {
+            let mut f = crate::amadeus_m::factored::FactoredCube::new();
+            if let Some(raw) = read_tensor("factored.lex.blob") {
+                Self::read_cubo_blob(raw, &mut f.views[0]);
+            }
+            if let Some(raw) = read_tensor("factored.cls.blob") {
+                Self::read_cubo_blob(raw, &mut f.views[1]);
+            }
+            if let Some(raw) = read_tensor("factored.mix.blob") {
+                Self::read_cubo_blob(raw, &mut f.views[2]);
+            }
+            // restaura máscaras/pesos padrão (mesmos do treino)
+            self.factored = Some(f);
+        } else {
+            self.factored = None;
         }
 
         // Migra o CUBO clause para disco se o modelo for grande. O blob é

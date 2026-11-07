@@ -129,6 +129,9 @@ pub struct HyperCube {
     pub spill_threshold: usize,
     /// Dimensões mantidas no contexto (ablação Fase 0). DIM_ALL = todas.
     pub dim_mask: u32,
+    /// Desconto absoluto KN (Fase 2, item 3). `0.0` = Jelinek-Mercer
+    /// (interpolação atual); `>0` aplica `max(cnt-D, eps)` aos candidatos.
+    pub kn_discount: f32,
     /// Se true, `train()` não estima lambdas (Fase 1: lambdas fora do
     /// treino online, estimados em held-out). Padrão false (EM em-amostra).
     pub freeze_lambda: bool,
@@ -160,6 +163,7 @@ impl HyperCube {
             scratch: Vec::new(),
             spill_threshold: 2_000_000,
             dim_mask: DIM_ALL,
+            kn_discount: std::env::var("AMADEUS_KN_DISCOUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
         }
     }
@@ -496,6 +500,7 @@ impl HyperCube {
     pub fn prob_lex_fast_with_sum(&mut self, history: &[Token7], clause_depths: &[u8], target: u32, sum_unigram: f32) -> f64 {
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
+        let kn_disc = self.kn_discount;
         let mut numerator = 0.0f64;
         let mut denom = 0.0f64;
 
@@ -518,7 +523,10 @@ impl HyperCube {
                         let lex = c.lex;
                         if lex != target { continue; }
                         if c.count() < min_cand { continue; }
-                        numerator += w * (c.count() as f64 / view.sum as f64);
+                        let cnt = if kn_disc > 0.0 {
+                            ((c.count() - kn_disc).max(0.01)) as f64
+                        } else { c.count() as f64 };
+                        numerator += w * (cnt / view.sum as f64);
                         break;
                     }
                 }
@@ -557,6 +565,7 @@ impl HyperCube {
         let mut dist: HashMap<u32, f32> = HashMap::new();
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
+        let kn_disc = self.kn_discount;
 
         let max_n = self.order.min(history.len());
         for n in 1..=max_n {
@@ -584,7 +593,11 @@ impl HyperCube {
                         // Poda de candidatos raros (Fase 1): contagem < mínima
                         // não entra na distribuição (hapax de contexto único).
                         if c.count() < min_cand { continue; }
-                        *dist.entry(c.lex).or_insert(0.0) += w * c.count() / view.sum;
+                        // Suavização KN absoluta (Fase 2, item 3): desconto D.
+                        let cnt = if kn_disc > 0.0 {
+                            (c.count() - kn_disc).max(0.01)
+                        } else { c.count() };
+                        *dist.entry(c.lex).or_insert(0.0) += w * cnt / view.sum;
                     }
                 }
             }
