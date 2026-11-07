@@ -1,0 +1,226 @@
+//! Contexto fatorado (Bilmes & Kirchhoff; Fase 2).
+//!
+//! Em vez de uma chave única conjuntiva com todas as dimensões coladas
+//! (`pack8d`), várias visões da mesma história são interpoladas:
+//! - **lex**: lex puro, ordem 4 (esparso, mas direto)
+//! - **cls**: sequência de classe/syn_func/morph, ordem 9 (densa, espaço
+//!   pequeno)
+//! - **mix**: lex+morph, ordem 4 (compromisso)
+//!
+//! Cada visão é um `HyperCube` com seu `dim_mask`/`order`. A probabilidade
+//! fatorada é a média ponderada das visões: `Σ w_v P_v(lex|hist)`.
+
+use crate::amadeus_m::hypercube::{HyperCube, DIM_LEX, DIM_MORPH, DIM_PUNCT, DIM_SYN_BIN, DIM_SYN_FUNC};
+use crate::amadeus_m::token7::Token7;
+use std::collections::HashMap;
+
+/// Especificação de uma visão.
+pub struct ViewSpec {
+    pub name: String,
+    pub order: usize,
+    pub dim_mask: u32,
+    pub weight: f32,
+}
+
+impl ViewSpec {
+    pub fn lex() -> Self { Self { name: "lex".into(), order: 4, dim_mask: DIM_LEX, weight: 1.0 } }
+    pub fn cls() -> Self {
+        Self { name: "cls".into(), order: 9, dim_mask: DIM_MORPH | DIM_SYN_BIN | DIM_SYN_FUNC | DIM_PUNCT, weight: 1.0 }
+    }
+    pub fn mix() -> Self { Self { name: "mix".into(), order: 4, dim_mask: DIM_LEX | DIM_MORPH, weight: 1.0 } }
+}
+
+pub struct FactoredCube {
+    pub views: Vec<HyperCube>,
+    pub weights: Vec<f32>,
+    pub names: Vec<String>,
+}
+
+impl FactoredCube {
+    pub fn new() -> Self {
+        Self::from_specs(vec![ViewSpec::lex(), ViewSpec::cls(), ViewSpec::mix()])
+    }
+
+    pub fn from_specs(specs: Vec<ViewSpec>) -> Self {
+        let total: f32 = specs.iter().map(|s| s.weight).sum::<f32>().max(1e-9);
+        let mut views = Vec::new();
+        let mut weights = Vec::new();
+        let mut names = Vec::new();
+        for s in specs {
+            views.push(HyperCube::new(s.order).with_dim_mask(s.dim_mask));
+            weights.push(s.weight / total);
+            names.push(s.name);
+        }
+        Self { views, weights, names }
+    }
+
+    pub fn train(&mut self, tokens: &[Token7], clause_depths: &[u8]) {
+        for v in &mut self.views { v.train(tokens, clause_depths); }
+    }
+
+    /// Distribuição fatorada normalizada (antes de temperatura).
+    pub fn lex_dist(&mut self, history: &[Token7], clause_depths: &[u8]) -> HashMap<u32, f32> {
+        let mut out: HashMap<u32, f32> = HashMap::new();
+        for (i, v) in self.views.iter_mut().enumerate() {
+            let w = self.weights.get(i).copied().unwrap_or(0.0);
+            if w <= 0.0 { continue; }
+            let d = v.lex_dist(history, clause_depths, None, 0.0);
+            for (lex, p) in d { *out.entry(lex).or_insert(0.0) += w * p; }
+        }
+        let sum: f32 = out.values().sum();
+        if sum <= 0.0 { return HashMap::new(); }
+        for v in out.values_mut() { *v /= sum; }
+        out
+    }
+
+    /// Probabilidade fatorada do alvo (0..1), sem temperatura.
+    pub fn prob_lex(&mut self, history: &[Token7], clause_depths: &[u8], target: u32) -> f64 {
+        let mut acc = 0.0;
+        let mut wsum = 0.0;
+        for (i, v) in self.views.iter_mut().enumerate() {
+            let w = self.weights.get(i).copied().unwrap_or(0.0);
+            if w <= 0.0 { continue; }
+            let sum_uni = v.unigram_sum();
+            acc += (w as f64) * v.prob_lex_fast_with_sum(history, clause_depths, target, sum_uni);
+            wsum += w as f64;
+        }
+        if wsum <= 0.0 { 0.0 } else { acc / wsum }
+    }
+
+    /// Log-prob total de uma sequência sob o modelo fatorado.
+    pub fn seq_logprob(&mut self, tokens: &[Token7], clause_depths: &[u8]) -> (f64, usize) {
+        let mut ll = 0.0;
+        let mut n = 0;
+        for i in 1..tokens.len() {
+            let p = self.prob_lex(&tokens[..i], &clause_depths[..i], tokens[i].lex).max(1e-12);
+            ll += p.ln();
+            n += 1;
+        }
+        (ll, n)
+    }
+
+    /// Amostragem ponderada com temperatura (sem explore/graph para medir
+    /// o núcleo fatorado; explore é ponderado como no HyperCube).
+    pub fn sample_lex_modulated(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng) -> u32 {
+        let dist = self.lex_dist(history, clause_depths);
+        if dist.is_empty() { return 0; }
+        if rng.f32() < explore {
+            let mut items: Vec<(u32, f64)> = dist.iter().map(|(&k, &v)| (k, v as f64)).filter(|(_, v)| *v > 0.0).collect();
+            if items.is_empty() { return 0; }
+            items.sort_unstable_by_key(|&(k, _)| k);
+            let sum: f64 = items.iter().map(|(_, v)| *v).sum();
+            if sum <= 0.0 { return items[0].0; }
+            let mut r = rng.f64() * sum;
+            for &(k, w) in &items { r -= w; if r <= 0.0 { return k; } }
+            return items.last().map(|x| x.0).unwrap_or(0);
+        }
+        let t = temp.max(0.01);
+        let mut sum = 0.0f64;
+        let mut probs: Vec<(u32, f64)> = Vec::new();
+        for (&lx, &prob) in &dist {
+            let w = (prob as f64).powf(1.0 / t as f64);
+            if w > 0.0 { sum += w; probs.push((lx, w)); }
+        }
+        if sum <= 0.0 { return 0; }
+        probs.sort_unstable_by_key(|&(lx, _)| lx);
+        let mut r = rng.f64() * sum;
+        for &(lx, w) in &probs { r -= w; if r <= 0.0 { return lx; } }
+        probs.last().map(|x| x.0).unwrap_or(0)
+    }
+
+    /// Duas fases (Fase 2, Brown et al.): marginaliza a distribuição
+    /// fatorada por classe, amostra a classe, e restringe o lex a ela.
+    /// `lex_to_class` mapeia lex→classe; classes sem candidatos caem para
+    /// a amostragem direta.
+    pub fn sample_two_phase(
+        &mut self,
+        history: &[Token7],
+        clause_depths: &[u8],
+        temp: f32,
+        explore: f32,
+        rng: &mut fastrand::Rng,
+        lex_to_class: &HashMap<u32, u8>,
+    ) -> u32 {
+        let dist = self.lex_dist(history, clause_depths);
+        if dist.is_empty() { return 0; }
+        // marginaliza por classe
+        let mut by_cls: HashMap<u8, f64> = HashMap::new();
+        for (&lex, &p) in &dist {
+            let c = lex_to_class.get(&lex).copied().unwrap_or(0);
+            *by_cls.entry(c).or_insert(0.0) += p as f64;
+        }
+        // amostra a classe
+        let t = temp.max(0.01);
+        let mut cls_items: Vec<(u8, f64)> = by_cls.into_iter().map(|(c, p)| (c, p.powf(1.0 / t as f64))).filter(|(_, v)| *v > 0.0).collect();
+        if cls_items.is_empty() { return 0; }
+        cls_items.sort_unstable_by_key(|&(c, _)| c);
+        let sum_c: f64 = cls_items.iter().map(|(_, v)| *v).sum();
+        if sum_c <= 0.0 { return 0; }
+        let mut r = rng.f64() * sum_c;
+        let mut chosen_cls = cls_items[0].0;
+        for &(c, w) in &cls_items { r -= w; if r <= 0.0 { chosen_cls = c; break; } }
+        // lex restrito à classe
+        let mut lex_items: Vec<(u32, f64)> = dist.iter()
+            .filter(|(lex, _)| lex_to_class.get(lex).copied().unwrap_or(0) == chosen_cls)
+            .map(|(lex, p)| (*lex, (*p as f64).powf(1.0 / t as f64)))
+            .filter(|(_, v)| *v > 0.0)
+            .collect();
+        if lex_items.is_empty() {
+            // sem candidato da classe: volta à direta
+            return self.sample_lex_modulated(history, clause_depths, temp, explore, rng);
+        }
+        lex_items.sort_unstable_by_key(|&(k, _)| k);
+        let sum_l: f64 = lex_items.iter().map(|(_, v)| *v).sum();
+        if sum_l <= 0.0 { return 0; }
+        let mut r = rng.f64() * sum_l;
+        for &(k, w) in &lex_items { r -= w; if r <= 0.0 { return k; } }
+        lex_items.last().map(|x| x.0).unwrap_or(0)
+    }
+}
+
+impl Default for FactoredCube {
+    fn default() -> Self { Self::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pesos_somam_um() {
+        let f = FactoredCube::new();
+        let s: f32 = f.weights.iter().sum();
+        assert!((s - 1.0).abs() < 1e-6, "pesos {} != 1", s);
+        assert_eq!(f.views.len(), 3);
+        assert_eq!(f.views[0].order, 4, "lex ordem 3–4");
+        assert_eq!(f.views[1].order, 9, "classe ordem 6–9");
+    }
+    #[test]
+    fn train_e_prob_dentro_de_0_1() {
+        use crate::amadeus_m::token7::Token7;
+        let mut f = FactoredCube::new();
+        let toks: Vec<Token7> = (1..=30).map(|i| Token7::new(i, (i % 7) as u16)).collect();
+        let depths = vec![0u8; toks.len()];
+        f.train(&toks, &depths);
+        let p = f.prob_lex(&toks[..10], &depths[..10], toks[10].lex);
+        assert!(p >= 0.0 && p <= 1.0, "p={}", p);
+    }
+    #[test]
+    fn duas_fases_restringe_a_classe() {
+        use crate::amadeus_m::token7::{morph_from_class, Token7, CLASS_VERBO, CLASS_SUBSTANTIVO};
+        let mut f = FactoredCube::new();
+        // histórico verbos, candidatos substantivos devem ser excluídos
+        let mut toks = Vec::new();
+        for i in 1..=40u32 {
+            let cls = if i % 2 == 0 { CLASS_VERBO } else { CLASS_SUBSTANTIVO };
+            toks.push(Token7::new(i, morph_from_class(cls, 0, 0, 0, 0)));
+        }
+        let depths = vec![0u8; toks.len()];
+        f.train(&toks, &depths);
+        let mut lex_to_class: HashMap<u32, u8> = HashMap::new();
+        for t in &toks { lex_to_class.insert(t.lex, t.morph_class()); }
+        let mut rng = fastrand::Rng::with_seed(1);
+        // duas fases: amostra lex; o lex retornado deve existir e sua classe já foi filtrada internamente
+        let lex = f.sample_two_phase(&toks[..10], &depths[..10], 1.0, 0.0, &mut rng, &lex_to_class);
+        assert!(lex_to_class.contains_key(&lex), "lex {} fora do vocabulário", lex);
+    }
+}

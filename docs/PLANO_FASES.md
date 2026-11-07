@@ -107,12 +107,13 @@ Fase 1 já entregou: `form_to_id`+`<unk>`, explore ponderado, poda `cnt<2`,
 unigram linear, Hamming 0,75, lex 24 bits, lambdas held-out, reservoir
 script. Fase 2 parte da pergunta 6 da lousa: a chave única conjuntiva
 não resolve — é preciso fatorar o contexto.
-Ordem de ataque: (1) `FactoredCube` com visões — lex ordem 4, classe/morph
-ordem 9, mista — cada uma com seu `HyperCube`/`dim_mask` e interpolação
-normalizada; medir em `mede_fase0` antes do gerador; (2) duas fases
-(classe→máscara T2/T3→lex) em `TripleGrammar::generate`; (3) KN por visão;
-(4) estudo de tokenização (contagem de opacas, Morfessor/RSLP) sem quebrar
-raiz+morph; (5) fixar ordens por visão.
+Ordem de ataque: (1) done 2026-11-07 — `FactoredCube` lex4+cls9+mix4 medido
+em held-out (IV 265,79 vs chave única 444,65, KN 747,95); duas fases por
+classe em `sample_two_phase`; (2) wiring de geração pendente (persistir
+visões no GGUF); (3) KN por visão + pesos por faixa; (4) tokenização:
+opacas 94,7% (49732/52538, redução só 8,0%) — confirma vocabulário quase
+de superfície; Morfessor/RSLP e UniMorph pendentes; (5) ordens fixadas por
+visão (lex 4, cls 9).
 
 ## Fase 3: higiene — NÃO INICIADO
 
