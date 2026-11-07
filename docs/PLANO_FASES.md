@@ -12,11 +12,10 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: RESAMPLE + RE-TREINO UNIFORME EM ANDAMENTO (2026-11-07).**
-FASE 3 + RE-TREINO 14M V5 concluídos; relatório em `docs/RETREINO_14M_V5.md`
-(prompt 6/6, top-1000 1000/1000 no `lexicon.all`; PPL 761 IV com regressão
-honesta de 444 por ids únicos). Ordem: `resample_dump.py --k 3000` →
-re-treino no uniformizado → re-medir → pesos por faixa. NÃO PARAR ATÉ TERMINAR.
+**Status: RESAMPLE + RE-TREINO UNIFORME CONCLUÍDOS (2026-11-07).** Rapport em
+`docs/RESAMPLE_UNIFORME.md` (3000 uniformes, PPL 524 IV, volta a bater KN
+713 vs 755; faixa rara 363k). FASE 3 + RE-TREINO 14M V5 já concluídos.
+Próximo: pesos por faixa de contagem. NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
