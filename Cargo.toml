@@ -3,7 +3,9 @@ name = "amadeus"
 version = "0.1.0"
 edition = "2024"
 description = "CPU-first LLM inference engine for the Hako compiler — born from the Mizu OS project"
-default-run = "amadeus"
+# Sem `default-run`: o binário default `src/main.rs` era o transformer
+# órfão, movido para a branch `transformer-orfao` (Fase 3). Na `main`,
+# executáveis são via `--bin` (train_wikipedia, gerar, mede_fase0, …).
 
 [dependencies]
 # ═══════════════════════════════════════
