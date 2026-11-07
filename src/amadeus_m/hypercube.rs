@@ -26,19 +26,52 @@ const SH_PHONETIC: usize = 96;
 const SH_SEMANTIC: usize = 104;
 
 pub fn pack8d(t: &Token7, clause_depth: u8) -> u128 {
-    let lex_hash = (t.lex ^ (t.lex >> 16)) as u128 & 0xFFFF;
-    let syn_bin = syn_bin(t.syn_off);
+    pack8d_masked(t, clause_depth, DIM_ALL)
+}
+
+/// Máscara de dimensões mantidas no contexto (ablação Fase 0).
+/// Bit 1 = mantém a dimensão, 0 = zera o campo (contexto fatorado parcial).
+pub const DIM_LEX: u32 = 1 << 0;
+pub const DIM_MORPH: u32 = 1 << 1;
+pub const DIM_SYN_BIN: u32 = 1 << 2;
+pub const DIM_SYN_FUNC: u32 = 1 << 3;
+pub const DIM_PUNCT: u32 = 1 << 4;
+pub const DIM_STYLE: u32 = 1 << 5;
+pub const DIM_CLAUSE: u32 = 1 << 6;
+pub const DIM_ORTH: u32 = 1 << 7;
+pub const DIM_GRAPH: u32 = 1 << 8;
+pub const DIM_PHONETIC: u32 = 1 << 9;
+pub const DIM_SEMANTIC: u32 = 1 << 10;
+pub const DIM_ALL: u32 = (1 << 11) - 1;
+
+pub const DIM_NAMES: [&str; 11] = [
+    "lex", "morph", "syn_bin", "syn_func", "punct", "style", "clause", "orth",
+    "graph", "phonetic", "semantic",
+];
+
+pub fn pack8d_masked(t: &Token7, clause_depth: u8, mask: u32) -> u128 {
+    let lex_hash = if mask & DIM_LEX != 0 { (t.lex ^ (t.lex >> 16)) as u128 & 0xFFFF } else { 0 };
+    let morph = if mask & DIM_MORPH != 0 { t.morph as u128 } else { 0 };
+    let syn_bin = if mask & DIM_SYN_BIN != 0 { syn_bin(t.syn_off) as u128 } else { 0 };
+    let syn_func = if mask & DIM_SYN_FUNC != 0 { t.syn_func as u128 } else { 0 };
+    let punct = if mask & DIM_PUNCT != 0 { t.punct as u128 } else { 0 };
+    let style = if mask & DIM_STYLE != 0 { t.style as u128 } else { 0 };
+    let clause = if mask & DIM_CLAUSE != 0 { clause_depth as u128 } else { 0 };
+    let orth = if mask & DIM_ORTH != 0 { t.orth as u128 } else { 0 };
+    let graph = if mask & DIM_GRAPH != 0 { t.graph as u128 } else { 0 };
+    let phonetic = if mask & DIM_PHONETIC != 0 { t.phonetic as u128 } else { 0 };
+    let semantic = if mask & DIM_SEMANTIC != 0 { t.semantic as u128 } else { 0 };
     (lex_hash << SH_LEX)
-        | ((t.morph as u128) << SH_MORPH)
-        | ((syn_bin as u128) << SH_SYN_BIN)
-        | ((t.syn_func as u128) << SH_SYN_FUNC)
-        | ((t.punct as u128) << SH_PUNCT)
-        | ((t.style as u128) << SH_STYLE)
-        | ((clause_depth as u128) << SH_CLAUSE)
-        | ((t.orth as u128) << SH_ORTH)
-        | ((t.graph as u128) << SH_GRAPH)
-        | ((t.phonetic as u128) << SH_PHONETIC)
-        | ((t.semantic as u128) << SH_SEMANTIC)
+        | (morph << SH_MORPH)
+        | (syn_bin << SH_SYN_BIN)
+        | (syn_func << SH_SYN_FUNC)
+        | (punct << SH_PUNCT)
+        | (style << SH_STYLE)
+        | (clause << SH_CLAUSE)
+        | (orth << SH_ORTH)
+        | (graph << SH_GRAPH)
+        | (phonetic << SH_PHONETIC)
+        | (semantic << SH_SEMANTIC)
 }
 
 fn syn_bin(off: i16) -> u8 {
@@ -73,6 +106,8 @@ pub struct HyperCube {
     scratch: Vec<Candidate>,
     /// A cada quantos contextos acumulados acontece o flush.
     pub spill_threshold: usize,
+    /// Dimensões mantidas no contexto (ablação Fase 0). DIM_ALL = todas.
+    pub dim_mask: u32,
 }
 
 impl HyperCube {
@@ -100,7 +135,16 @@ impl HyperCube {
             pending: CtxTable::new(),
             scratch: Vec::new(),
             spill_threshold: 2_000_000,
+            dim_mask: DIM_ALL,
         }
+    }
+
+    /// Fixa a máscara de ablação (Fase 0): dimensões zeradas não entram
+    /// no contexto. Sem isso não há como medir a contribuição de cada
+    /// dimensão de `pack8d` sem recompilar.
+    pub fn with_dim_mask(mut self, mask: u32) -> Self {
+        self.dim_mask = mask;
+        self
     }
 
     /// Habilita spill para disco. A partir daqui `train()` acumula em
@@ -196,13 +240,14 @@ impl HyperCube {
     pub fn train(&mut self, tokens: &[Token7], clause_depths: &[u8]) {
         if tokens.is_empty() { return; }
         // Pre-computar contextos para treino EM posterior
+        let mask = self.dim_mask;
         let mut ctx_cache: Vec<Vec<Vec<u128>>> = Vec::with_capacity(tokens.len());
         for i in 0..tokens.len() {
             let max_n = self.order.min(i);
             let mut ctxs = Vec::with_capacity(max_n);
             for n in 1..=max_n {
                 let ctx: Vec<u128> = (i - n..i)
-                    .map(|j| pack8d(&tokens[j], clause_depths.get(j).copied().unwrap_or(0)))
+                    .map(|j| pack8d_masked(&tokens[j], clause_depths.get(j).copied().unwrap_or(0), mask))
                     .collect();
                 ctxs.push(ctx);
             }
@@ -314,13 +359,102 @@ impl HyperCube {
         self.sample_lex_modulated(history, clause_depths, temp, explore, rng, None, 0.0)
     }
 
-    pub fn sample_lex_modulated(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng, graph: Option<&HashMap<u32, u32>>, alpha: f32) -> u32 {
-        let mut dist: HashMap<u32, f32> = HashMap::new();
+    /// Distribuição normalizada sobre o próximo lex (antes de temperatura).
+    /// Extrai o cálculo de `sample_lex_modulated` para `prob_lex` medir a
+    /// probabilidade do token dourado sem amostrar (Fase 0).
+    pub fn lex_dist(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
+        let base = self.dist_raw(history, clause_depths, graph, alpha);
+        let sum: f32 = base.values().sum();
+        if sum <= 0.0 {
+            return HashMap::new();
+        }
+        base.into_iter().map(|(k, v)| (k, v / sum)).collect()
+    }
+
+    /// Probabilidade do lex alvo dado o histórico (0..1), sem temperatura.
+    /// Usado para perplexidade em held-out: `P(lex_gold | contexto)`.
+    pub fn prob_lex(&mut self, history: &[Token7], clause_depths: &[u8], target: u32) -> f64 {
+        let sum_uni: f32 = self.unigram.values().sum();
+        self.prob_lex_fast_with_sum(history, clause_depths, target, sum_uni)
+    }
+
+    /// Soma do unigram (log-contagens) — pré-computar uma vez por avaliação
+    /// e reutilizar em `prob_lex_fast_with_sum` (evita varrer o vocabulário
+    /// por token, que dominava o tempo de held-out em 810k tokens).
+    pub fn unigram_sum(&self) -> f32 {
+        self.unigram.values().sum()
+    }
+
+    /// Probabilidade sem construir a distribuição inteira: só o alvo e o
+    /// denominador. Equivalente a `prob_lex` com graph=None, mas O(ordens)
+    /// em vez de O(vocabulário) por token.
+    pub fn prob_lex_fast_with_sum(&mut self, history: &[Token7], clause_depths: &[u8], target: u32, sum_unigram: f32) -> f64 {
+        let mask = self.dim_mask;
+        let mut numerator = 0.0f64;
+        let mut denom = 0.0f64;
 
         let max_n = self.order.min(history.len());
         for n in 1..=max_n {
             let ctx: Vec<u128> = (history.len() - n..history.len())
-                .map(|j| pack8d(&history[j], clause_depths.get(j).copied().unwrap_or(0)))
+                .map(|j| pack8d_masked(&history[j], clause_depths.get(j).copied().unwrap_or(0), mask))
+                .collect();
+            let lam = self.lambda.get(n - 1).copied().unwrap_or(0.1);
+            if lam <= 0.0 { continue; }
+            if let Some(view) = self.lookup_ctx(&ctx) {
+                if view.sum > 0.0 {
+                    const MIN_SUPPORT: f32 = 3.0;
+                    let support = (view.sum / MIN_SUPPORT).min(1.0);
+                    let w = (lam * support) as f64;
+                    if w <= 0.0 { continue; }
+                    denom += w;
+                    for c in view.items {
+                        // Candidate é packed: lê por valor
+                        let lex = c.lex;
+                        if lex == target {
+                            numerator += w * (c.count() as f64 / view.sum as f64);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.total_lex > 0.0 {
+            let uw = self.unigram_weight as f64;
+            denom += uw * (sum_unigram as f64 / self.total_lex as f64);
+            if let Some(&cnt) = self.unigram.get(&target) {
+                numerator += uw * (cnt as f64 / self.total_lex as f64);
+            }
+        }
+
+        if denom <= 0.0 { return 0.0; }
+        numerator / denom
+    }
+
+    /// Log-prob total de uma sequência (somente lex, sem morph).
+    /// Devolve (soma log, nº tokens avaliados).
+    pub fn seq_logprob(&mut self, tokens: &[Token7], clause_depths: &[u8]) -> (f64, usize) {
+        let sum_uni = self.unigram_sum();
+        let mut ll = 0.0;
+        let mut n = 0;
+        for i in 1..tokens.len() {
+            let hist = &tokens[..i];
+            let depths = &clause_depths[..i];
+            let p = self.prob_lex_fast_with_sum(hist, depths, tokens[i].lex, sum_uni).max(1e-12);
+            ll += p.ln();
+            n += 1;
+        }
+        (ll, n)
+    }
+
+    fn dist_raw(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
+        let mut dist: HashMap<u32, f32> = HashMap::new();
+        let mask = self.dim_mask;
+
+        let max_n = self.order.min(history.len());
+        for n in 1..=max_n {
+            let ctx: Vec<u128> = (history.len() - n..history.len())
+                .map(|j| pack8d_masked(&history[j], clause_depths.get(j).copied().unwrap_or(0), mask))
                 .collect();
             let lam = self.lambda.get(n - 1).copied().unwrap_or(0.1);
             if lam <= 0.0 { continue; }
@@ -396,6 +530,11 @@ impl HyperCube {
                 }
             }
         }
+        dist
+    }
+
+    pub fn sample_lex_modulated(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng, graph: Option<&HashMap<u32, u32>>, alpha: f32) -> u32 {
+        let mut dist = self.dist_raw(history, clause_depths, graph, alpha);
 
         if dist.is_empty() { return 0; }
 
@@ -444,12 +583,13 @@ impl HyperCube {
     }
 
     pub fn reinforce(&mut self, tokens: &[Token7], clause_depths: &[u8], delta: f32) {
+        let mask = self.dim_mask;
         for i in 1..tokens.len() {
             let t = &tokens[i];
             let max_n = self.order.min(i);
             for n in 1..=max_n {
                 let ctx: Vec<u128> = (i - n..i)
-                    .map(|j| pack8d(&tokens[j], clause_depths.get(j).copied().unwrap_or(0)))
+                    .map(|j| pack8d_masked(&tokens[j], clause_depths.get(j).copied().unwrap_or(0), mask))
                     .collect();
                 // `reinforce` escreve. Shards são imutáveis em inferência, então
                 // no modo spill aplicamos o delta em `pending` e ele vai para o
