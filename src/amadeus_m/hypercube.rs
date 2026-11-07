@@ -127,6 +127,11 @@ pub struct HyperCube {
     // pesos de interpolação fixos
     pub lambda: Vec<f32>,
     pub unigram_weight: f32,
+    /// Contagens de continuação (KN, Kneser & Ney 1995): nº de contextos
+    /// distintos por lex em `table+pending` (shards não varridos — limitação
+    /// documentada). Vazio até `compute_continuation()` ser chamado.
+    pub cont: HashMap<u32, f32>,
+    pub cont_total: f32,
     /// Pesos de interpolação **por faixa de contagem do alvo** (freq ≥100,
     /// med 10–99, rara 1–9 — mesmas faixas do reporte em `mede_fase0`).
     /// `None` = vetor global `lambda` (comportamento atual). Cada vetor
@@ -173,6 +178,8 @@ impl HyperCube {
             total_lex: 0.0,
             lambda,
             unigram_weight,
+            cont: HashMap::new(),
+            cont_total: 0.0,
             lambdas_by_band: None,
             shards: None,
             spill_enabled: false,
@@ -191,6 +198,26 @@ impl HyperCube {
     pub fn with_dim_mask(mut self, mask: u32) -> Self {
         self.dim_mask = mask;
         self
+    }
+
+    /// Conta continuação (KN): cada contexto distinto contribui 1
+    /// candidato por lex. Cobre `table+pending`; shards não são varridos
+    /// (limitação assumida para medição — com spill a conta subestima).
+    pub fn compute_continuation(&mut self) {
+        self.cont.clear();
+        self.cont_total = 0.0;
+        for (_, cands, _) in self.table.iter() {
+            for c in cands {
+                *self.cont.entry(c.lex).or_insert(0.0) += 1.0;
+                self.cont_total += 1.0;
+            }
+        }
+        for (_, cands, _) in self.pending.iter() {
+            for c in cands {
+                *self.cont.entry(c.lex).or_insert(0.0) += 1.0;
+                self.cont_total += 1.0;
+            }
+        }
     }
 
     /// Habilita spill para disco. A partir daqui `train()` acumula em
@@ -651,7 +678,15 @@ impl HyperCube {
         if self.total_lex > 0.0 {
             let uw = self.unigram_weight as f64;
             denom += uw * (sum_unigram as f64 / self.total_lex as f64);
-            if let Some(&cnt) = self.unigram.get(&target) {
+            // Continuação KN (Kneser & Ney): o termo de ordem baixa vira
+            // P_cont (contextos distintos) quando `AMADEUS_KN_CONT=1` e
+            // `cont` foi computada. Caso contrário, unigram bruto.
+            let use_cont = std::env::var("AMADEUS_KN_CONT").is_ok_and(|v| v == "1") && self.cont_total > 0.0;
+            if use_cont {
+                if let Some(&cnt) = self.cont.get(&target) {
+                    numerator += uw * (cnt as f64 / self.cont_total as f64);
+                }
+            } else if let Some(&cnt) = self.unigram.get(&target) {
                 numerator += uw * (cnt as f64 / self.total_lex as f64);
             }
         }

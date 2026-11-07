@@ -324,6 +324,7 @@ fn train_hypercube_precomputed(seqs: &[(Vec<Token7>, Vec<u8>)], order: usize, di
 }
 
 fn eval_amadeus_precomputed(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)]) -> (f64, usize, f64) {
+    if std::env::var("AMADEUS_KN_CONT").is_ok_and(|v| v == "1") { hc.compute_continuation(); }
     let mut ll = 0.0; let mut n = 0;
     for (toks, depths) in held {
         let (l, c) = hc.seq_logprob(toks, depths);
@@ -334,6 +335,7 @@ fn eval_amadeus_precomputed(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)])
 }
 
 fn eval_amadeus_iv(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)], train_lex_set: &HashSet<u32>) -> (f64, usize) {
+    if std::env::var("AMADEUS_KN_CONT").is_ok_and(|v| v == "1") { hc.compute_continuation(); }
     let sum_uni = hc.unigram_sum();
     let mut ll = 0.0; let mut n = 0;
     for (toks, depths) in held {
