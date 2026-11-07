@@ -148,3 +148,44 @@ fn fatorado_nao_piora_sobre_chave_unica_no_sintetico() {
         "fatorado ficou vazio após treino (wiring quebrado?)"
     );
 }
+
+#[test]
+fn pesos_por_faixa_somam_um_e_nao_colapsam() {
+    let frases = corpus_bancada();
+    let mut cube = HyperCube::new(4);
+    for toks in &frases {
+        let depths = vec![0u8; toks.len()];
+        cube.train(toks, &depths);
+    }
+    // Estima a partir do conjunto de treino (o teste não tem held-out
+    // separado; o contrato aqui é invariante, não ganho de PPL).
+    let held: Vec<(Vec<Token7>, Vec<u8>)> = frases
+        .into_iter()
+        .map(|t| { let d = vec![0u8; t.len()]; (t, d) })
+        .collect();
+    cube.em_train_lambdas_heldout_by_band(&held, 2);
+    let bands = cube
+        .lambdas_by_band
+        .as_ref()
+        .expect("bandas devem ter sido estimadas");
+    for (b, vec) in bands.iter().enumerate() {
+        assert_eq!(vec.len(), 4, "banda {b} deve ter ordem 4");
+        let sum: f32 = vec.iter().sum();
+        assert!(
+            (sum - 1.0).abs() < 1e-5,
+            "banda {b} soma {sum} (esperado 1): {vec:?}"
+        );
+        for (i, &l) in vec.iter().enumerate() {
+            assert!(
+                l >= 1e-6,
+                "banda {b}[{i}] no regime subnormal ({l}): {vec:?}"
+            );
+        }
+    }
+    // band_of: fronteiras 100/10.
+    assert_eq!(HyperCube::band_of(100.0), 0);
+    assert_eq!(HyperCube::band_of(99.0), 1);
+    assert_eq!(HyperCube::band_of(10.0), 1);
+    assert_eq!(HyperCube::band_of(9.0), 2);
+    assert_eq!(HyperCube::band_of(0.0), 2);
+}

@@ -2362,6 +2362,17 @@ impl TripleGrammar {
         }
         buf.extend_from_slice(&(cube.lambda.len() as u32).to_le_bytes());
         for &l in &cube.lambda { buf.extend_from_slice(&l.to_le_bytes()); }
+        // Bandas por contagem (opcional, após o lambda): blobs antigos
+        // terminam no lambda — o leitor só lê bandas se houver bytes.
+        match &cube.lambdas_by_band {
+            Some(bands) => {
+                buf.extend_from_slice(&1u8.to_le_bytes());
+                for b in bands {
+                    for &l in b { buf.extend_from_slice(&l.to_le_bytes()); }
+                }
+            }
+            None => { buf.extend_from_slice(&0u8.to_le_bytes()); }
+        }
         buf
     }
 
@@ -2434,6 +2445,24 @@ impl TripleGrammar {
                 let l = f32::from_le_bytes(raw[off..off+4].try_into().unwrap());
                 off += 4;
                 cube.lambda.push(l);
+            }
+        }
+        // Seção opcional por faixa (após o lambda).
+        cube.lambdas_by_band = None;
+        if off < raw.len() {
+            let has = raw[off];
+            off += 1;
+            if has == 1 {
+                let mut bands = [Vec::with_capacity(cube.order), Vec::with_capacity(cube.order), Vec::with_capacity(cube.order)];
+                for b in &mut bands {
+                    for _ in 0..cube.order {
+                        if off + 4 > raw.len() { break; }
+                        let l = f32::from_le_bytes(raw[off..off+4].try_into().unwrap());
+                        off += 4;
+                        b.push(l);
+                    }
+                }
+                cube.lambdas_by_band = Some(bands);
             }
         }
     }

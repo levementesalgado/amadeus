@@ -116,6 +116,11 @@ pub struct HyperCube {
     // pesos de interpolação fixos
     pub lambda: Vec<f32>,
     pub unigram_weight: f32,
+    /// Pesos de interpolação **por faixa de contagem do alvo** (freq ≥100,
+    /// med 10–99, rara 1–9 — mesmas faixas do reporte em `mede_fase0`).
+    /// `None` = vetor global `lambda` (comportamento atual). Cada vetor
+    /// soma 1 e segue o mesmo piso Dirichlet do EM único.
+    pub lambdas_by_band: Option<[Vec<f32>; 3]>,
     /// Store em disco quando a tabela é grande demais para RAM. Ver `shard.rs`.
     /// Quando presente, `sample_*` lê daqui e `table` fica vazia.
     pub shards: Option<crate::amadeus_m::shard::ShardStore>,
@@ -157,6 +162,7 @@ impl HyperCube {
             total_lex: 0.0,
             lambda,
             unigram_weight,
+            lambdas_by_band: None,
             shards: None,
             spill_enabled: false,
             pending: CtxTable::new(),
@@ -464,6 +470,104 @@ impl HyperCube {
         }
     }
 
+    /// Faixa de contagem do alvo: 0 = freqüente (≥100), 1 = médio (10–99),
+    /// 2 = raro (1–9). `count` é a contagem unigram em treino (linear).
+    #[inline]
+    pub fn band_of(count: f32) -> usize {
+        if count >= 100.0 { 0 } else if count >= 10.0 { 1 } else { 2 }
+    }
+
+    /// Lambda para a ordem `n` (0-based) e a faixa do alvo. Sem banda,
+    /// cai no vetor global.
+    #[inline]
+    fn lambda_for(&self, n: usize, target_lex: u32) -> f32 {
+        if let Some(bands) = &self.lambdas_by_band {
+            let cnt = self.unigram.get(&target_lex).copied().unwrap_or(0.0);
+            let b = bands[Self::band_of(cnt)].get(n).copied();
+            if let Some(v) = b { return v; }
+        }
+        self.lambda.get(n).copied().unwrap_or(0.0)
+    }
+
+    /// Estima **um vetor por faixa** em held-out (pesos por contagem).
+    /// Mesma contabilidade do EM único (`gamma/opp` + piso `PRIOR`), mas
+    /// separada por `band_of(count_train[alvo])`. Inicializa cada banda
+    /// com o vetor global atual (pós-`em_train_lambdas_heldout`) e refina
+    /// só sobre os tokens da banda. Não insere contagens.
+    pub fn em_train_lambdas_heldout_by_band(&mut self, held: &[(Vec<Token7>, Vec<u8>)], iters: usize) {
+        let order = self.order;
+        if order == 0 || held.is_empty() { return; }
+        self.lambdas_by_band = Some([self.lambda.clone(), self.lambda.clone(), self.lambda.clone()]);
+        let mask = self.dim_mask;
+        // Pré-computa contextos uma vez.
+        let mut caches: Vec<Vec<Vec<Vec<u128>>>> = Vec::with_capacity(held.len());
+        for (tokens, depths) in held {
+            let mut ctx_cache: Vec<Vec<Vec<u128>>> = Vec::with_capacity(tokens.len());
+            for i in 0..tokens.len() {
+                let max_n = order.min(i);
+                let mut ctxs = Vec::with_capacity(max_n);
+                for n in 1..=max_n {
+                    let ctx: Vec<u128> = (i - n..i)
+                        .map(|j| pack8d_masked(&tokens[j], depths.get(j).copied().unwrap_or(0), mask))
+                        .collect();
+                    ctxs.push(ctx);
+                }
+                ctx_cache.push(ctxs);
+            }
+            caches.push(ctx_cache);
+        }
+        let smooth = 1e-10;
+        for _ in 0..iters.max(1) {
+            let mut gamma = [vec![0.0f64; order], vec![0.0f64; order], vec![0.0f64; order]];
+            let mut opp = [vec![0.0f64; order], vec![0.0f64; order], vec![0.0f64; order]];
+            for (seq_idx, (tokens, _)) in held.iter().enumerate() {
+                let ctx_cache = &caches[seq_idx];
+                for i in 1..tokens.len() {
+                    let lex = tokens[i].lex;
+                    let b = Self::band_of(self.unigram.get(&lex).copied().unwrap_or(0.0));
+                    let max_n = order.min(i);
+                    if max_n == 0 { continue; }
+                    let mut probs = vec![0.0f64; order];
+                    for n in 0..max_n {
+                        if let Some(view) = self.lookup_ctx(&ctx_cache[i][n]) {
+                            let total = view.sum.max(1.0);
+                            probs[n] = (view.get(lex).unwrap_or(0.0) / total) as f64;
+                        }
+                    }
+                    let pu = if self.total_lex > 0.0 {
+                        (self.unigram.get(&lex).copied().unwrap_or(0.0) / self.total_lex) as f64
+                    } else { 0.0 };
+                    let cur = self.lambdas_by_band.as_ref().unwrap()[b].clone();
+                    let mut numerator = 0.0f64;
+                    for n in 0..order { numerator += cur[n] as f64 * probs[n]; }
+                    numerator += self.unigram_weight as f64 * pu;
+                    numerator = numerator.max(smooth);
+                    for n in 0..order {
+                        if n < max_n { opp[b][n] += 1.0; }
+                        if probs[n] > 0.0 {
+                            gamma[b][n] += (cur[n] as f64 * probs[n]) / numerator;
+                        }
+                    }
+                }
+            }
+            const PRIOR: f64 = 0.02;
+            let bands = self.lambdas_by_band.as_mut().unwrap();
+            for b in 0..3 {
+                let sum_g: f64 = gamma[b].iter().sum();
+                if sum_g <= 0.0 { continue; }
+                let mut weighted_sum = 0.0f64;
+                let mut weighted = vec![0.0f64; order];
+                for n in 0..order {
+                    weighted[n] = gamma[b][n] / opp[b][n].max(1.0) + PRIOR;
+                    weighted_sum += weighted[n];
+                }
+                if weighted_sum > 0.0 {
+                    for n in 0..order { bands[b][n] = (weighted[n] / weighted_sum) as f32; }
+                }
+            }
+        }
+    }
+
     pub fn sample_lex(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng) -> u32 {
         self.sample_lex_modulated(history, clause_depths, temp, explore, rng, None, 0.0)
     }
@@ -509,7 +613,7 @@ impl HyperCube {
             let ctx: Vec<u128> = (history.len() - n..history.len())
                 .map(|j| pack8d_masked(&history[j], clause_depths.get(j).copied().unwrap_or(0), mask))
                 .collect();
-            let lam = self.lambda.get(n - 1).copied().unwrap_or(0.1);
+            let lam = self.lambda_for(n - 1, target);
             if lam <= 0.0 { continue; }
             if let Some(view) = self.lookup_ctx(&ctx) {
                 if view.sum > 0.0 {
@@ -572,10 +676,17 @@ impl HyperCube {
             let ctx: Vec<u128> = (history.len() - n..history.len())
                 .map(|j| pack8d_masked(&history[j], clause_depths.get(j).copied().unwrap_or(0), mask))
                 .collect();
-            let lam = self.lambda.get(n - 1).copied().unwrap_or(0.1);
-            if lam <= 0.0 { continue; }
-            if let Some(view) = self.lookup_ctx(&ctx) {
+            // Peso por candidato (faixa do próprio candidato), não por ordem
+            // global: cada candidato usa `lambda_for(n, candidato)`.
+            // Copia as candidatas para soltar o borrow de `lookup_ctx`
+            // antes de ler `self` (borrow-checker).
+            let snapshot: Option<(f32, Vec<(u32, f32)>)> = self.lookup_ctx(&ctx).and_then(|view| {
                 if view.sum > 0.0 {
+                    Some((view.sum, view.items.iter().map(|c| (c.lex, c.count())).collect()))
+                } else { None }
+            });
+            if let Some((sum, items)) = snapshot {
+                if sum > 0.0 {
                     // Backoff por suporte: uma ordem cujo contexto tem
                     // pouca contagem não tem estatística para merecer
                     // o peso do EM. Ela só entra com peso reduzido, e o
@@ -586,18 +697,20 @@ impl HyperCube {
                     // porque nao havia fallback; aqui o fallback e a ordem-1
                     // (bigrama de ultima palavra), que e local e faz sentido.
                     const MIN_SUPPORT: f32 = 3.0;
-                    let support = (view.sum / MIN_SUPPORT).min(1.0);
-                    let w = lam * support;
-                    if w <= 0.0 { continue; }
-                    for c in view.items {
+                    let support = (sum / MIN_SUPPORT).min(1.0);
+                    for (lex, count) in items {
                         // Poda de candidatos raros (Fase 1): contagem < mínima
                         // não entra na distribuição (hapax de contexto único).
-                        if c.count() < min_cand { continue; }
+                        if count < min_cand { continue; }
+                        let lam = self.lambda_for(n - 1, lex);
+                        if lam <= 0.0 { continue; }
+                        let w = lam * support;
+                        if w <= 0.0 { continue; }
                         // Suavização KN absoluta (Fase 2, item 3): desconto D.
                         let cnt = if kn_disc > 0.0 {
-                            (c.count() - kn_disc).max(0.01)
-                        } else { c.count() };
-                        *dist.entry(c.lex).or_insert(0.0) += w * cnt / view.sum;
+                            (count - kn_disc).max(0.01)
+                        } else { count };
+                        *dist.entry(lex).or_insert(0.0) += w * cnt / sum;
                     }
                 }
             }
@@ -737,6 +850,17 @@ impl HyperCube {
         for &l in &self.lambda { data.extend_from_slice(&l.to_le_bytes()); }
         Self::save_map_lex(&mut *data, &self.table);
         Self::save_unigram(&mut *data, &self.unigram, self.total_lex);
+        // Seção opcional por faixa (compatível: blobs antigos terminam no
+        // unigram — o leitor só lê bandas se houver bytes após).
+        match &self.lambdas_by_band {
+            Some(bands) => {
+                data.extend_from_slice(&1u8.to_le_bytes());
+                for b in bands {
+                    for &l in b { data.extend_from_slice(&l.to_le_bytes()); }
+                }
+            }
+            None => { data.extend_from_slice(&0u8.to_le_bytes()); }
+        }
     }
 
     pub fn load(&mut self, data: &[u8], off: &mut usize) {
@@ -750,6 +874,23 @@ impl HyperCube {
         }
         Self::load_map_lex(&data, off, &mut self.table);
         Self::load_unigram(&data, off, &mut self.unigram, &mut self.total_lex);
+        self.lambdas_by_band = None;
+        if *off < data.len() {
+            let has = data[*off];
+            *off += 1;
+            if has == 1 {
+                let mut bands = [Vec::with_capacity(self.order), Vec::with_capacity(self.order), Vec::with_capacity(self.order)];
+                for b in &mut bands {
+                    for _ in 0..self.order {
+                        if *off + 4 > data.len() { break; }
+                        let l = f32::from_le_bytes(data[*off..*off+4].try_into().unwrap());
+                        *off += 4;
+                        b.push(l);
+                    }
+                }
+                self.lambdas_by_band = Some(bands);
+            }
+        }
     }
 
     fn save_map_lex(data: &mut Vec<u8>, table: &CtxTable) {
