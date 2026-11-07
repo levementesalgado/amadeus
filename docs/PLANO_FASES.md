@@ -12,13 +12,14 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: TUDO O QUE É MECÂNICO CONCLUÍDO (2026-11-07).** Ver
-`docs/RESAMPLE_UNIFORME.md`, `docs/PESOS_FAIXA.md`, `docs/KN_NEGATIVO.md`
-(absolute-KN descartado por medição). **Aberto (pesquisa, não mecânico):**
-KN por continuação por visão, Morfessor/RSLP/UniMorph (95% opacas), bandas
-persistidas em produção (estimadas só no `mede`), mistura narrativa v6
-(sem `training/narrative/`), re-treino pós-limpeza dos 13 artefatos.
-NÃO PARAR ATÉ TERMINAR.
+**Status: FASE 4 (RIGOR TOTAL) EM ANDAMENTO (2026-11-07).** Fases 0–3 +
+re-treino v5 + resample + pesos por faixa + KN absoluto descartado +
+re-clean dos 13 artefatos CONCLUÍDOS. **Fase 4 (esta):** A) bandas em
+produção (train com split held-out por artigo, estima e persiste);
+B) KN por continuação (pesquisa + implementação + teste); C) morfologia
+induzida (Morfessor/RSLP/UniMorph — pesquisa, aplicação, medição de
+opacas/PPL); D) narrativa v6 (sem corpus no disco — baixar ou registrar
+ausência). NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
@@ -142,6 +143,28 @@ trava regressão para a Fase 2 não regredir. Ordem: (1) auditar README,
 `/proc`, SNN 7 saídas no artigo vs SNN medida (`snn.rs`/`triple_grammar.rs`);
 (3) localizar o transformer órfão e mover para branch sem apagar histórico;
 (4) teste de regressão automatizado (PPL, soma lambdas, prompt dourado).
+
+## Fase 4: pesquisa + aplicação (rigor total) — EM ANDAMENTO (2026-11-07)
+
+- [ ] A) Bandas em produção: split por artigo dentro do `train_wikipedia`
+  (mesmo hash FNV-1a seed 42 do `mede`), estima `lambdas_by_band` sobre o
+  held-out **sem inserir contagens**, persiste (blob trailing já pronto),
+  re-treina no corpus já limpo e re-mede no clone da Fase 0.
+- [ ] B) KN por continuação por visão (lex4/cls9/mix4): pesquisa, implementação
+  (contagens de continuação, não desconto absoluto), teste de regressão e
+  medição par-a-par com JM por faixa.
+- [ ] C) Morfologia induzida: pesquisar Morfessor/RSLP-Snowball-PT/UniMorph
+  (licença, entrada/saída, custo), aplicar via inventário estendido ou
+  fallback subpalavra para opacas, medir opacas/redução/PPL.
+- [ ] D) Narrativa v6: `training/narrative/` não existe — baixar (domínio
+  público) ou registrar ausência como limitação permanente.
+- [ ] E) Re-treino pós-limpeza (absorvido em A: o corpus já foi re-limpo).
+
+**Notas (2026-11-07, início da Fase 4):** Este arquivo é a pauta persistente
+(não remover sem ordem expressa). Ordem de execução: A (mecânico, pré-requisito
+de qualquer número de produção) → B (médio) → C (pesquisa) → D (externo).
+Cada item só fecha com: commit de código + teste direcionado +
+`cargo check --all-targets` + número medido em held-out + doc.
 
 ## Perguntas da lousa restantes
 

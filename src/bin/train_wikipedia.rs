@@ -181,6 +181,31 @@ fn arg_str(nome: &str) -> Option<String> {
     None
 }
 
+fn arg_f64(nome: &str) -> Option<f64> {
+    let args: Vec<String> = std::env::args().collect();
+    let prefix_eq = format!("{nome}=");
+    for (i, a) in args.iter().enumerate() {
+        if a == nome {
+            return args.get(i + 1).and_then(|v| v.parse().ok());
+        }
+        if let Some(v) = a.strip_prefix(&prefix_eq) {
+            return v.parse().ok();
+        }
+    }
+    None
+}
+
+/// Mesmo hash do `mede_fase0` (FNV-1a, seed 42) para o split por artigo
+/// ser o mesmo entre treino e medição.
+fn article_hash(name: &str, seed: u64) -> u64 {
+    let mut h: u64 = 1469598103934665603 ^ seed;
+    for b in name.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
 fn main() {
     println!("╔══════════════════════════════════════════════════════════╗");
     println!("║  AMADEUS — TREINAMENTO MISTO (WIKIPÉDIA + NARRATIVO)  ║");
@@ -192,12 +217,13 @@ fn main() {
 
     let wiki_dir = arg_str("--wiki-dir").unwrap_or_else(|| "training/wikipedia".to_string());
     let narrative_dir = arg_str("--narrative-dir").unwrap_or_else(|| "training/narrative".to_string());
-    let mut all_text = String::new();
-    let mut file_count = 0;
+    let holdout_frac: f64 = arg_f64("--holdout-frac").unwrap_or(0.1).clamp(0.0, 0.5);
+    // Coleta por arquivo (nome, texto) para o split por artigo (Fase 4A).
+    let mut wiki_arts: Vec<(String, String)> = Vec::new();
+    let mut narr_texts: Vec<String> = Vec::new();
     let mut wiki_chars = 0usize;
     let mut narrative_chars = 0usize;
 
-    // Carregar Wikipédia
     if Path::new(&wiki_dir).exists() {
         println!("  📚 Wikipédia:");
         for entry in fs::read_dir(wiki_dir).unwrap().flatten() {
@@ -206,24 +232,19 @@ fn main() {
                 if let Ok(content) = fs::read_to_string(&path) {
                     let file_name = path.file_stem()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("?");
-                    // Remove o cabeçalho do Project Gutenberg ANTES do filtro de
-                    // idioma: o cabeçalho é em inglês e fazia o texto português
-                    // ser rejeitado.
+                        .unwrap_or("?").to_string();
                     let cleaned = strip_gutenberg(&content);
                     if cleaned.len() > 100 && is_portuguese(&cleaned) {
-                        println!("    → {} ({} KB)", file_name, cleaned.len() / 1024);
-                        all_text.push_str(&cleaned);
-                        all_text.push('\n');
                         wiki_chars += cleaned.len();
-                        file_count += 1;
+                        wiki_arts.push((file_name, cleaned));
                     }
                 }
             }
         }
     }
+    wiki_arts.sort_by(|a, b| a.0.cmp(&b.0));
 
-    // Carregar narrativos
+    // Carregar narrativos (sempre treino; sem split).
     if Path::new(&narrative_dir).exists() {
         println!("  📖 Narrativos (romances):");
         for entry in fs::read_dir(narrative_dir).unwrap().flatten() {
@@ -234,14 +255,11 @@ fn main() {
                         .and_then(|s| s.to_str())
                         .unwrap_or("?");
                     if content.len() > 1000 {
-                        // Mesma ordem: strip antes do filtro de idioma.
                         let cleaned = strip_gutenberg(&content);
                         if cleaned.len() > 500 && is_portuguese(&cleaned) {
                             println!("    → {} ({} KB)", file_name, cleaned.len() / 1024);
-                            all_text.push_str(&cleaned);
-                            all_text.push('\n');
                             narrative_chars += cleaned.len();
-                            file_count += 1;
+                            narr_texts.push(cleaned);
                         }
                     }
                 }
@@ -249,6 +267,22 @@ fn main() {
         }
     }
 
+    // Split por artigo (mesmo hash do mede_fase0): held-out nunca treina.
+    let threshold = (holdout_frac * 1000.0) as u64;
+    let mut train_arts: Vec<String> = Vec::new();
+    let mut held_arts: Vec<String> = Vec::new();
+    for (name, text) in &wiki_arts {
+        if article_hash(name, 42) % 1000 < threshold {
+            held_arts.push(text.clone());
+        } else {
+            train_arts.push(text.clone());
+        }
+    }
+    let file_count = train_arts.len() + narr_texts.len() + held_arts.len();
+    println!("  artigos wiki: {} treino + {} held-out (frac {})", train_arts.len(), held_arts.len(), holdout_frac);
+    let mut all_text = String::new();
+    for t in &train_arts { all_text.push_str(t); all_text.push('\n'); }
+    for t in &narr_texts { all_text.push_str(t); all_text.push('\n'); }
     println!("  {} arquivos totais", file_count);
     println!("  Wikipédia: {} KB | Narrativos: {} KB | Total: {} KB",
         wiki_chars / 1024, narrative_chars / 1024, all_text.len() / 1024);
@@ -661,6 +695,41 @@ fn main() {
     }
 
     println!();
+
+    // ─── FASE 7.5: Bandas por contagem em held-out (Fase 4A) ───
+    // Os artigos held-out nunca entraram em `grammar.train` (split Fase 1).
+    // Estima um vetor por faixa sobre a tabela congelada de treino — mesma
+    // estimativa do `mede_fase0`, agora persistida no GGUF.
+    if !held_arts.is_empty() {
+        println!("▸ FASE 7.5: Estimando lambdas por faixa em held-out...");
+        let mut held_ps: Vec<(Vec<Token7>, Vec<u8>)> = Vec::new();
+        for text in &held_arts {
+            for sent in text.split(|c| c == '.' || c == '!' || c == '?') {
+                if sent.trim().len() <= 10 { continue; }
+                if is_english_sentence(sent) { continue; }
+                let toks = compiler.compile(sent);
+                if toks.len() < 2 { continue; }
+                let w = amadeus::amadeus_m::syntax::assign_dependencies(&toks);
+                let d = amadeus::amadeus_m::hierarchical::compute_clause_depths(&w);
+                held_ps.push((w, d));
+            }
+        }
+        println!("  held_ps: {} frases compiladas", held_ps.len());
+        grammar.hier.clause.em_train_lambdas_heldout_by_band(&held_ps, 3);
+        if let Some(bands) = &grammar.hier.clause.lambdas_by_band {
+            for (name, b) in [("freq", &bands[0]), ("med", &bands[1]), ("rara", &bands[2])] {
+                let s: f32 = b.iter().sum();
+                println!("  clause {} (soma {:.6}): {:?}", name, s,
+                    b.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
+            }
+        }
+        if let Some(f) = grammar.factored.as_mut() {
+            for v in f.views.iter_mut() {
+                v.em_train_lambdas_heldout_by_band(&held_ps, 3);
+            }
+            println!("  fatorado: bandas estimadas nas 3 visões");
+        }
+    }
 
     // ─── FASE 8: Salvar ───
     println!("▸ FASE 8: Salvando gramática treinada...");
