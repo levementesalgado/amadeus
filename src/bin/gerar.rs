@@ -22,16 +22,22 @@
 //! - `--reps N`      repetições do mesmo prompt (padrão 1)
 //! - `--seed N`      semente da amostragem (padrão 7)
 //! - `--temp T`      temperatura (padrão do modelo)
+//! - `--explore E`   taxa de exploração (0 = desligada, para avaliação)
 //! - `--sem-snn`     usa só a cascata, sem a SNN
 //! - `--comparar`    imprime cascata e SNN lado a lado
 //! - `--verboso`     imprime os ids/morph por token
 
+use amadeus::amadeus_m::compiler::guess_class;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::syntax::assign_dependencies;
-use amadeus::amadeus_m::token7::Token7;
+use amadeus::amadeus_m::token7::{Token7, morph_from_class};
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::collections::HashMap;
 use std::time::Instant;
+
+/// Id reservado para `<unk>` de prompt (Fase 1). `0` é terminador/pontuação,
+/// então não serve de placeholder sem encerrar a geração.
+const LEX_UNK: u32 = u32::MAX - 1;
 
 struct Cfg {
     modelo: String,
@@ -40,6 +46,7 @@ struct Cfg {
     reps: usize,
     seed: u64,
     temp: Option<f32>,
+    explore: Option<f32>,
     sem_snn: bool,
     comparar: bool,
     verboso: bool,
@@ -51,7 +58,7 @@ fn uso() -> ! {
         "uso: gerar [flags] \"texto do prompt\"\n\
          \n\
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
-         \x20      --temp T  --sem-snn  --comparar  --verboso"
+         \x20      --temp T  --explore E  --sem-snn  --comparar  --verboso"
     );
     std::process::exit(2);
 }
@@ -64,6 +71,7 @@ fn parse_args() -> Cfg {
         reps: 1,
         seed: 7,
         temp: None,
+        explore: None,
         sem_snn: false,
         comparar: false,
         verboso: false,
@@ -85,6 +93,7 @@ fn parse_args() -> Cfg {
             "--reps" => cfg.reps = val("--reps").parse().unwrap_or(1).max(1),
             "--seed" => cfg.seed = val("--seed").parse().unwrap_or(7),
             "--temp" => cfg.temp = val("--temp").parse().ok(),
+            "--explore" => cfg.explore = val("--explore").parse().ok(),
             "--sem-snn" => cfg.sem_snn = true,
             "--comparar" => cfg.comparar = true,
             "--verboso" => cfg.verboso = true,
@@ -114,42 +123,59 @@ fn capitalizar(s: &str) -> String {
 
 /// Compilador mínimo sobre o léxico do GGUF.
 ///
-/// Os ids vêm de `lex_forms`, então são os mesmos do treino. Isso importa: o
-/// `Compiler` reconstrói ids na ordem em que vê as raízes e, sem o inventário
-/// do `underworld`, produziria contextos diferentes dos aprendidos.
+/// Os ids vêm de `form_to_id` (Fase 1: todas as formas; GGUF antigo cai no
+/// fallback `lex_forms`), então batem com os do treino sem o inventário do
+/// `underworld`. OOV vira `<unk>` (`LEX_UNK`) com classe por `guess_class`
+/// (Fase 1), não descarte silencioso — contexto nunca encolhe em silêncio.
 struct Lexico {
     forma_para_id: HashMap<String, u32>,
+    forma_para_morph: HashMap<String, u16>,
     classes: HashMap<u32, u8>,
 }
 
 impl Lexico {
     fn do_modelo(g: &TripleGrammar) -> Self {
         let mut forma_para_id = HashMap::new();
-        for (id, forma) in g.lex_forms.iter().enumerate() {
-            if !forma.is_empty() {
-                forma_para_id.entry(forma.to_lowercase()).or_insert(id as u32);
+        let mut forma_para_morph = HashMap::new();
+        if !g.form_to_id.is_empty() {
+            for (forma, &(id, morph)) in &g.form_to_id {
+                forma_para_id.entry(forma.to_lowercase()).or_insert(id);
+                forma_para_morph.entry(forma.to_lowercase()).or_insert(morph);
+            }
+        } else {
+            for (id, forma) in g.lex_forms.iter().enumerate() {
+                if !forma.is_empty() {
+                    forma_para_id.entry(forma.to_lowercase()).or_insert(id as u32);
+                    forma_para_morph.entry(forma.to_lowercase()).or_insert(0);
+                }
             }
         }
-        Self { forma_para_id, classes: g.lex_to_class.clone() }
+        Self { forma_para_id, forma_para_morph, classes: g.lex_to_class.clone() }
     }
 
-    /// Texto → tokens. Devolve também as palavras que o modelo não conhece.
+    /// Texto → tokens. OOV vira `<unk>` com classe estimada; a lista de
+    /// desconhecidas serve só para relatório.
     fn compilar(&self, texto: &str) -> (Vec<Token7>, Vec<String>) {
         let mut tokens = Vec::new();
         let mut desconhecidas = Vec::new();
-        for bruta in texto.split(|c: char| c.is_whitespace() || ",.!?;:".contains(c)) {
+        // `'` é separador também no prompt (Fase 1), como no `Compiler`.
+        for bruta in texto.split(|c: char| c.is_whitespace() || ",.!?;:'".contains(c)) {
             let palavra = bruta.trim();
             if palavra.is_empty() {
                 continue;
             }
-            match self.forma_para_id.get(&palavra.to_lowercase()) {
+            let baixa = palavra.to_lowercase();
+            match self.forma_para_id.get(&baixa) {
                 Some(&id) => {
-                    // A classe vai nos bits 0–2 de `morph`; o resto da flexão
-                    // o `refine_token` preenche durante a geração.
-                    let _classe = self.classes.get(&id).copied().unwrap_or(0);
-                    tokens.push(Token7::new(id, 0));
+                    let morph = self.forma_para_morph.get(&baixa).copied().unwrap_or(0);
+                    tokens.push(Token7::new(id, morph));
                 }
-                None => desconhecidas.push(palavra.to_string()),
+                None => {
+                    desconhecidas.push(palavra.to_string());
+                    let cls = guess_class(&baixa);
+                    let morph = morph_from_class(cls, 0, 0, 0, 0);
+                    tokens.push(Token7::new(LEX_UNK, morph));
+                }
             }
         }
         (tokens, desconhecidas)
@@ -162,6 +188,10 @@ impl Lexico {
             if t.lex == 0 {
                 terminou = true;
                 break;
+            }
+            if t.lex == LEX_UNK {
+                palavras.push("<unk>");
+                continue;
             }
             let forma = g
                 .lex_forms
@@ -195,6 +225,9 @@ fn main() {
     }
     if let Some(t) = cfg.temp {
         g.temperature = t;
+    }
+    if let Some(e) = cfg.explore {
+        g.exploration_rate = e;
     }
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
@@ -249,11 +282,12 @@ fn main() {
         println!("  semente: {}", ids.join(" "));
     }
     println!(
-        "▸ prompt compilado: {} tokens | n={} | seed={} | temp={:.2}",
+        "▸ prompt compilado: {} tokens | n={} | seed={} | temp={:.2} | explore={:.2}",
         seed.len(),
         cfg.n,
         cfg.seed,
-        g.temperature
+        g.temperature,
+        g.exploration_rate
     );
 
     let usar_snn = !cfg.sem_snn && g.snn.is_some();

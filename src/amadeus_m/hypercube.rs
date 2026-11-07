@@ -7,11 +7,15 @@ use crate::amadeus_m::token7::Token7;
 //
 // Bits baixos (u64): LEX_HASH(16) | MORPH(16) | SYN_BIN(4) | SYN_FUNC(4) |
 // PUNCT(4) | STYLE(8) | CLAUSE(4) | ORTH(8) (fonologia ortográfica)
-// Bits altos (u64): GRAPH(32) | PHONETIC(8) | SEMANTIC(16) | livre(8)
+// Bits altos (u64): GRAPH(32) | PHONETIC(8) | SEMANTIC(16) | LEX_HI(8)
 //
 // PHONETIC/SEMANTIC ocupam bits que já existiam no `u128` de contexto: as
 // categorias fonéticas e semânticas de cada lexema tornam o contexto mais
 // específico sem aumentar o tamanho da chave (128 bits).
+//
+// LEX_HI (Fase 1, mitigação barata): 8 bits livres do u128 guardam os bits
+// 16..24 do lex_hash, reduzindo colisões de 1/65536 para 1/16M sem mover
+// os demais campos. Fatoração completa do contexto só na Fase 2.
 
 const SH_LEX:    usize = 0;
 const SH_MORPH:  usize = 16;
@@ -24,6 +28,19 @@ const SH_ORTH:   usize = 56;
 const SH_GRAPH:  usize = 64;
 const SH_PHONETIC: usize = 96;
 const SH_SEMANTIC: usize = 104;
+const SH_LEX_HI: usize = 120; // bits 16..24 do lex_hash (Fase 1)
+
+/// Limiar de similaridade Hamming para o spread por GRAPH (Fase 1).
+/// Com 32 bits aleatórios, `>0.5` aceita ~43% dos pares aleatórios
+/// (nível do acaso). `0.75` exige ≤8 bits diferentes (≈5% ao acaso).
+pub const HAMMING_THRESHOLD: f32 = 0.75;
+
+/// Contagem mínima de candidato para entrar na distribuição (Fase 1).
+/// Candidatos com `cnt < MIN_CAND_COUNT` são podados: hapax de contexto
+/// único polui a amostragem. Ajustável por `AMADEUS_MIN_CAND`.
+pub fn min_cand_count() -> f32 {
+    std::env::var("AMADEUS_MIN_CAND").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0)
+}
 
 pub fn pack8d(t: &Token7, clause_depth: u8) -> u128 {
     pack8d_masked(t, clause_depth, DIM_ALL)
@@ -50,7 +67,10 @@ pub const DIM_NAMES: [&str; 11] = [
 ];
 
 pub fn pack8d_masked(t: &Token7, clause_depth: u8, mask: u32) -> u128 {
-    let lex_hash = if mask & DIM_LEX != 0 { (t.lex ^ (t.lex >> 16)) as u128 & 0xFFFF } else { 0 };
+    // lex_hash de 24 bits (Fase 1): 16 bits baixos + 8 bits altos no campo livre.
+    let lex_full = (t.lex ^ (t.lex >> 16)) as u128 & 0xFFFFFF;
+    let lex_hash = if mask & DIM_LEX != 0 { lex_full & 0xFFFF } else { 0 };
+    let lex_hi = if mask & DIM_LEX != 0 { (lex_full >> 16) & 0xFF } else { 0 };
     let morph = if mask & DIM_MORPH != 0 { t.morph as u128 } else { 0 };
     let syn_bin = if mask & DIM_SYN_BIN != 0 { syn_bin(t.syn_off) as u128 } else { 0 };
     let syn_func = if mask & DIM_SYN_FUNC != 0 { t.syn_func as u128 } else { 0 };
@@ -72,6 +92,7 @@ pub fn pack8d_masked(t: &Token7, clause_depth: u8, mask: u32) -> u128 {
         | (graph << SH_GRAPH)
         | (phonetic << SH_PHONETIC)
         | (semantic << SH_SEMANTIC)
+        | (lex_hi << SH_LEX_HI)
 }
 
 fn syn_bin(off: i16) -> u8 {
@@ -108,6 +129,9 @@ pub struct HyperCube {
     pub spill_threshold: usize,
     /// Dimensões mantidas no contexto (ablação Fase 0). DIM_ALL = todas.
     pub dim_mask: u32,
+    /// Se true, `train()` não estima lambdas (Fase 1: lambdas fora do
+    /// treino online, estimados em held-out). Padrão false (EM em-amostra).
+    pub freeze_lambda: bool,
 }
 
 impl HyperCube {
@@ -136,6 +160,7 @@ impl HyperCube {
             scratch: Vec::new(),
             spill_threshold: 2_000_000,
             dim_mask: DIM_ALL,
+            freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
         }
     }
 
@@ -256,10 +281,10 @@ impl HyperCube {
         for i in 0..tokens.len() {
             let t = &tokens[i];
             let lex = t.lex;
-            // Log-frequency para reduzir domínio de palavras frequentes
-            let count = self.unigram.entry(lex).or_insert(0.0);
-            *count += 1.0;
-            *count = count.ln_1p(); // ln(1 + count) suaviza
+            // Unigram linear (Fase 1): vetor do tamanho do vocabulário com
+            // contagens lineares; a quantização log fica só nos candidatos
+            // de contexto (`Candidate::encode_cnt`).
+            *self.unigram.entry(lex).or_insert(0.0) += 1.0;
             self.total_lex += 1.0;
 
             let max_n = self.order.min(i);
@@ -274,8 +299,10 @@ impl HyperCube {
             }
         }
 
-        // EM: aprender lambdas dos dados
-        self.em_train_lambdas(&tokens, &ctx_cache);
+        // EM: aprender lambdas dos dados (somente se não congelados, Fase 1)
+        if !self.freeze_lambda {
+            self.em_train_lambdas(&tokens, &ctx_cache);
+        }
 
         // Descarrega quando o lote pendente passa do limite. Sem isso, `pending`
         // cresceria sem teto e o ganho de memória se perderia.
@@ -355,6 +382,84 @@ impl HyperCube {
         }
     }
 
+    /// Estima lambdas **uma vez** em held-out (Fase 1): interpola sobre
+    /// sequências nunca vistas na tabela, em vez do EM em-amostra por
+    /// fragmento (que dá `probs=1.0` em contexto único).
+    ///
+    /// `held` são sequências já com dependências+profundidades calculadas,
+    /// no mesmo formato de `train`. Não insere contagens: só acumula
+    /// `gamma/opp` sobre a tabela congelada de treino.
+    pub fn em_train_lambdas_heldout(&mut self, held: &[(Vec<Token7>, Vec<u8>)], iters: usize) {
+        let order = self.order;
+        if order == 0 || held.is_empty() { return; }
+        let mask = self.dim_mask;
+        // Pré-computa contextos de cada sequência uma vez.
+        let mut caches: Vec<Vec<Vec<Vec<u128>>>> = Vec::with_capacity(held.len());
+        for (tokens, depths) in held {
+            let mut ctx_cache: Vec<Vec<Vec<u128>>> = Vec::with_capacity(tokens.len());
+            for i in 0..tokens.len() {
+                let max_n = order.min(i);
+                let mut ctxs = Vec::with_capacity(max_n);
+                for n in 1..=max_n {
+                    let ctx: Vec<u128> = (i - n..i)
+                        .map(|j| pack8d_masked(&tokens[j], depths.get(j).copied().unwrap_or(0), mask))
+                        .collect();
+                    ctxs.push(ctx);
+                }
+                ctx_cache.push(ctxs);
+            }
+            caches.push(ctx_cache);
+        }
+
+        let mut gamma_sum = vec![0.0f64; order];
+        let mut opp = vec![0.0f64; order];
+        let smooth = 1e-10;
+        for _ in 0..iters.max(1) {
+            gamma_sum.iter_mut().for_each(|g| *g = 0.0);
+            opp.iter_mut().for_each(|o| *o = 0.0);
+            for (seq_idx, (tokens, _depths)) in held.iter().enumerate() {
+                let ctx_cache = &caches[seq_idx];
+                for i in 1..tokens.len() {
+                    let lex = tokens[i].lex;
+                    let max_n = order.min(i);
+                    if max_n == 0 { continue; }
+                    let mut probs = vec![0.0f64; order];
+                    for n in 0..max_n {
+                        if let Some(view) = self.lookup_ctx(&ctx_cache[i][n]) {
+                            let total = view.sum.max(1.0);
+                            probs[n] = (view.get(lex).unwrap_or(0.0) / total) as f64;
+                        }
+                    }
+                    let pu = if self.total_lex > 0.0 {
+                        (self.unigram.get(&lex).copied().unwrap_or(0.0) / self.total_lex) as f64
+                    } else { 0.0 };
+                    let mut numerator = 0.0f64;
+                    for n in 0..order { numerator += self.lambda[n] as f64 * probs[n]; }
+                    numerator += self.unigram_weight as f64 * pu;
+                    numerator = numerator.max(smooth);
+                    for n in 0..order {
+                        if n < max_n { opp[n] += 1.0; }
+                        if probs[n] > 0.0 {
+                            gamma_sum[n] += (self.lambda[n] as f64 * probs[n]) / numerator;
+                        }
+                    }
+                }
+            }
+            let sum_g: f64 = gamma_sum.iter().sum();
+            if sum_g <= 0.0 { break; }
+            const PRIOR: f64 = 0.02;
+            let mut weighted_sum = 0.0f64;
+            let mut weighted = vec![0.0f64; order];
+            for n in 0..order {
+                weighted[n] = gamma_sum[n] / opp[n].max(1.0) + PRIOR;
+                weighted_sum += weighted[n];
+            }
+            if weighted_sum > 0.0 {
+                for n in 0..order { self.lambda[n] = (weighted[n] / weighted_sum) as f32; }
+            }
+        }
+    }
+
     pub fn sample_lex(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng) -> u32 {
         self.sample_lex_modulated(history, clause_depths, temp, explore, rng, None, 0.0)
     }
@@ -378,9 +483,9 @@ impl HyperCube {
         self.prob_lex_fast_with_sum(history, clause_depths, target, sum_uni)
     }
 
-    /// Soma do unigram (log-contagens) — pré-computar uma vez por avaliação
-    /// e reutilizar em `prob_lex_fast_with_sum` (evita varrer o vocabulário
-    /// por token, que dominava o tempo de held-out em 810k tokens).
+    /// Soma do unigram (contagens lineares, Fase 1) — pré-computar uma vez
+    /// por avaliação e reutilizar em `prob_lex_fast_with_sum` (evita varrer o
+    /// vocabulário por token, que dominava o tempo de held-out em 810k tokens).
     pub fn unigram_sum(&self) -> f32 {
         self.unigram.values().sum()
     }
@@ -390,6 +495,7 @@ impl HyperCube {
     /// em vez de O(vocabulário) por token.
     pub fn prob_lex_fast_with_sum(&mut self, history: &[Token7], clause_depths: &[u8], target: u32, sum_unigram: f32) -> f64 {
         let mask = self.dim_mask;
+        let min_cand = min_cand_count();
         let mut numerator = 0.0f64;
         let mut denom = 0.0f64;
 
@@ -410,10 +516,10 @@ impl HyperCube {
                     for c in view.items {
                         // Candidate é packed: lê por valor
                         let lex = c.lex;
-                        if lex == target {
-                            numerator += w * (c.count() as f64 / view.sum as f64);
-                            break;
-                        }
+                        if lex != target { continue; }
+                        if c.count() < min_cand { continue; }
+                        numerator += w * (c.count() as f64 / view.sum as f64);
+                        break;
                     }
                 }
             }
@@ -450,6 +556,7 @@ impl HyperCube {
     fn dist_raw(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
         let mut dist: HashMap<u32, f32> = HashMap::new();
         let mask = self.dim_mask;
+        let min_cand = min_cand_count();
 
         let max_n = self.order.min(history.len());
         for n in 1..=max_n {
@@ -474,6 +581,9 @@ impl HyperCube {
                     let w = lam * support;
                     if w <= 0.0 { continue; }
                     for c in view.items {
+                        // Poda de candidatos raros (Fase 1): contagem < mínima
+                        // não entra na distribuição (hapax de contexto único).
+                        if c.count() < min_cand { continue; }
                         *dist.entry(c.lex).or_insert(0.0) += w * c.count() / view.sum;
                     }
                 }
@@ -507,7 +617,7 @@ impl HyperCube {
                         let g_other = g.get(&other).copied().unwrap_or(0);
                         let dist_ham = (g_self ^ g_other).count_ones() as f32;
                         let sim = 1.0 - dist_ham / 32.0;
-                        if sim > 0.5 {
+                        if sim > HAMMING_THRESHOLD {
                             total_sim += sim;
                         }
                     }
@@ -517,7 +627,7 @@ impl HyperCube {
                             if other == lex { continue; }
                             let g_other = g.get(&other).copied().unwrap_or(0);
                             let sim = 1.0 - (g_self ^ g_other).count_ones() as f32 / 32.0;
-                            if sim > 0.5 {
+                            if sim > HAMMING_THRESHOLD {
                                 *added.entry(other).or_insert(0.0) += boost * sim / total_sim;
                             }
                         }
@@ -539,17 +649,19 @@ impl HyperCube {
         if dist.is_empty() { return 0; }
 
         if rng.f32() < explore {
-            // Ordena por lexema: a ordem de iteração de um HashMap depende do
-            // layout, que muda entre construção por `entry()` e por
-            // `with_capacity`. Sem ordenar, a mesma semente dá tokens diferentes.
-            let mut keys: Vec<u32> = dist.keys().copied().filter(|&k| k != 0).collect();
-            keys.sort_unstable();
-            if !keys.is_empty() {
-                return keys[rng.usize(0..keys.len())];
-            }
-            let mut any: Vec<u32> = dist.keys().copied().collect();
-            any.sort_unstable();
-            return any.first().copied().unwrap_or(0);
+            // Exploração (Fase 1): amostrar do unigram/distribuição, não
+            // uniforme sobre as chaves. Uniforme lançava palavras raras por
+            // construção (8% dos tokens). Aqui: ponderado por `dist`
+            // (top-k implícito: o peso já concentra nos prováveis).
+            // Para avaliação, use `explore = 0` (`--explore 0`).
+            let mut items: Vec<(u32, f64)> = dist.iter().map(|(&k, &v)| (k, v as f64)).filter(|(_, v)| *v > 0.0).collect();
+            if items.is_empty() { return 0; }
+            items.sort_unstable_by_key(|&(k, _)| k);
+            let sum: f64 = items.iter().map(|(_, v)| *v).sum();
+            if sum <= 0.0 { return items[0].0; }
+            let mut r = rng.f64() * sum;
+            for &(k, w) in &items { r -= w; if r <= 0.0 { return k; } }
+            return items.last().map(|x| x.0).unwrap_or(0);
         }
 
         let t = temp.max(0.01);
