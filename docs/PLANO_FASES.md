@@ -12,7 +12,7 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 2 EM ANDAMENTO (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
+**Status: FASE 2 CONCLUÍDA (código; KN por visão e Morfessor pendentes) (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
@@ -107,13 +107,13 @@ Fase 1 já entregou: `form_to_id`+`<unk>`, explore ponderado, poda `cnt<2`,
 unigram linear, Hamming 0,75, lex 24 bits, lambdas held-out, reservoir
 script. Fase 2 parte da pergunta 6 da lousa: a chave única conjuntiva
 não resolve — é preciso fatorar o contexto.
-Ordem de ataque: (1) done 2026-11-07 — `FactoredCube` lex4+cls9+mix4 medido
-em held-out (IV 265,79 vs chave única 444,65, KN 747,95); duas fases por
-classe em `sample_two_phase`; (2) wiring de geração pendente (persistir
-visões no GGUF); (3) KN por visão + pesos por faixa; (4) tokenização:
-opacas 94,7% (49732/52538, redução só 8,0%) — confirma vocabulário quase
-de superfície; Morfessor/RSLP e UniMorph pendentes; (5) ordens fixadas por
-visão (lex 4, cls 9).
+Ordem de ataque: (1) done — `FactoredCube` lex4+cls9+mix4 medido em
+held-out (IV 265,79 vs chave única 444,65, KN 747,95); (2) done — `factored`
+em `TripleGrammar` (train/save/load GGUF `factored.*.blob`, `generate_two_phase`,
+`gerar --dois-fases`); (3) done parcial — desconto KN absoluto
+(`AMADEUS_KN_DISCOUNT`, opt-in) + JM held-out; (4) tokenização: opacas
+94,7% (49732/52538, redução só 8,0%) — Morfessor/RSLP/OpenMorph pendentes;
+(5) ordens por visão fixadas (lex 4, cls 9).
 
 ## Fase 3: higiene — NÃO INICIADO
 

@@ -25,6 +25,7 @@
 //! - `--explore E`   taxa de exploração (0 = desligada, para avaliação)
 //! - `--sem-snn`     usa só a cascata, sem a SNN
 //! - `--comparar`    imprime cascata e SNN lado a lado
+//! - `--dois-fases`  geração em duas fases (classe→máscara→lex, Fase 2)
 //! - `--verboso`     imprime os ids/morph por token
 
 use amadeus::amadeus_m::compiler::guess_class;
@@ -49,6 +50,7 @@ struct Cfg {
     explore: Option<f32>,
     sem_snn: bool,
     comparar: bool,
+    dois_fases: bool,
     verboso: bool,
     prompt: String,
 }
@@ -58,7 +60,7 @@ fn uso() -> ! {
         "uso: gerar [flags] \"texto do prompt\"\n\
          \n\
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
-         \x20      --temp T  --explore E  --sem-snn  --comparar  --verboso"
+         \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases  --verboso"
     );
     std::process::exit(2);
 }
@@ -74,6 +76,7 @@ fn parse_args() -> Cfg {
         explore: None,
         sem_snn: false,
         comparar: false,
+        dois_fases: false,
         verboso: false,
         prompt: String::new(),
     };
@@ -96,6 +99,7 @@ fn parse_args() -> Cfg {
             "--explore" => cfg.explore = val("--explore").parse().ok(),
             "--sem-snn" => cfg.sem_snn = true,
             "--comparar" => cfg.comparar = true,
+            "--dois-fases" => cfg.dois_fases = true,
             "--verboso" => cfg.verboso = true,
             "-h" | "--help" => uso(),
             outra if outra.starts_with("--") => {
@@ -312,6 +316,8 @@ fn main() {
             None
         } else if usar_snn {
             Some(g.generate_with_snn(&seed, cfg.n))
+        } else if cfg.dois_fases {
+            Some(g.generate_two_phase(&seed, cfg.n))
         } else {
             Some(g.generate(&seed, cfg.n))
         };
