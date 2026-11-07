@@ -12,7 +12,9 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 3 EM ANDAMENTO (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
+**Status: FASE 3 CONCLUÍDA (2026-11-07).** Relatório em `docs/FASE3_HIGIENE.md`;
+regressão em `tests/regressao_fase3.rs` (3/3). Próximo: re-treino 14M +
+`resample_dump.py` (Next Move do checkpoint). NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
@@ -115,16 +117,16 @@ em `TripleGrammar` (train/save/load GGUF `factored.*.blob`, `generate_two_phase`
 94,7% (49732/52538, redução só 8,0%) — Morfessor/RSLP/OpenMorph pendentes;
 (5) ordens por visão fixadas (lex 4, cls 9).
 
-## Fase 3: higiene — EM ANDAMENTO (2026-11-07)
+## Fase 3: higiene — CONCLUÍDA (2026-11-07)
 
-- [ ] Conciliar README vs relato: `underworld/`, inventário embutido
+- [x] Conciliar README vs relato: `underworld/`, inventário embutido
   (521 raízes) ou `underworld/lingua/raizes/*.txt`? Desatualizado afeta OOV.
-- [ ] Alinhar artigo e repositório: `CollatzOscillator` semente 27, SNN 7
+- [x] Alinhar artigo e repositório: `CollatzOscillator` semente 27, SNN 7
   saídas POS, sem `/proc`. Presente como feito só se existir no código
   medido, senão como trabalho futuro.
-- [ ] Mover transformer órfão (~1,3 mil linhas) para outra branch;
+- [x] Mover transformer órfão (~1,3 mil linhas) para outra branch;
   histórico git preserva.
-- [ ] Regressão: held-out PPL, soma de lambdas = 1 sem subnormais
+- [x] Regressão: held-out PPL, soma de lambdas = 1 sem subnormais
   (já visto `1e-45`/`0.0`), prompt dourado da Fase 0.
 
 **Notas de implementação (2026-11-07, início da Fase 3):**
