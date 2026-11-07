@@ -189,3 +189,34 @@ fn pesos_por_faixa_somam_um_e_nao_colapsam() {
     assert_eq!(HyperCube::band_of(9.0), 2);
     assert_eq!(HyperCube::band_of(0.0), 2);
 }
+
+#[test]
+fn bandas_sobrevivem_ao_save_load() {
+    // O blob com bandas tem tamanho %4==0 (flag u32). Flag de 1 byte
+    // deixava %4==1 e o GGUF truncava o último float (diagnosticado no
+    // GGUF de produção: banda rara com 8/9 floats).
+    let mut cube = HyperCube::new(4);
+    let frases = corpus_bancada();
+    for toks in &frases {
+        let depths = vec![0u8; toks.len()];
+        cube.train(toks, &depths);
+    }
+    let held: Vec<(Vec<Token7>, Vec<u8>)> = frases
+        .into_iter()
+        .map(|t| { let d = vec![0u8; t.len()]; (t, d) })
+        .collect();
+    cube.em_train_lambdas_heldout_by_band(&held, 2);
+    let mut data = Vec::new();
+    cube.save(&mut data);
+    assert_eq!(data.len() % 4, 0, "blob com bandas deve ser %4==0 (len {})", data.len());
+    let mut cube2 = HyperCube::new(4);
+    let mut off = 0usize;
+    cube2.load(&data, &mut off);
+    let bands = cube2.lambdas_by_band.as_ref().expect("bandas devem sobreviver ao load");
+    assert_eq!(bands.len(), 3);
+    for (b, vec) in bands.iter().enumerate() {
+        assert_eq!(vec.len(), 4, "banda {b} truncou no load");
+        let sum: f32 = vec.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-4, "banda {b} soma {sum} após load: {vec:?}");
+    }
+}

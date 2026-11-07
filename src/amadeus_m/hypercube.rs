@@ -852,14 +852,16 @@ impl HyperCube {
         Self::save_unigram(&mut *data, &self.unigram, self.total_lex);
         // Seção opcional por faixa (compatível: blobs antigos terminam no
         // unigram — o leitor só lê bandas se houver bytes após).
+        // Flag de 4 bytes (u32): o GGUF dimensiona tensores por numel=len/4;
+        // flag de 1 byte deixava o blob %4==1 e truncava o último float.
         match &self.lambdas_by_band {
             Some(bands) => {
-                data.extend_from_slice(&1u8.to_le_bytes());
+                data.extend_from_slice(&1u32.to_le_bytes());
                 for b in bands {
                     for &l in b { data.extend_from_slice(&l.to_le_bytes()); }
                 }
             }
-            None => { data.extend_from_slice(&0u8.to_le_bytes()); }
+            None => { data.extend_from_slice(&0u32.to_le_bytes()); }
         }
     }
 
@@ -875,9 +877,9 @@ impl HyperCube {
         Self::load_map_lex(&data, off, &mut self.table);
         Self::load_unigram(&data, off, &mut self.unigram, &mut self.total_lex);
         self.lambdas_by_band = None;
-        if *off < data.len() {
-            let has = data[*off];
-            *off += 1;
+        if *off + 4 <= data.len() {
+            let has = u32::from_le_bytes(data[*off..*off+4].try_into().unwrap());
+            *off += 4;
             if has == 1 {
                 let mut bands = [Vec::with_capacity(self.order), Vec::with_capacity(self.order), Vec::with_capacity(self.order)];
                 for b in &mut bands {
