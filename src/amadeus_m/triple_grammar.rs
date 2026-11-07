@@ -1746,18 +1746,27 @@ impl TripleGrammar {
         // podia ser decodificado: não havia forma de saber qual palavra
         // corresponde a cada lexema.
         //
-        // Fase 1: `forms` por id ainda perde formas do mesmo id (última vence,
-        // HashMap arbitrário) — daí `o/um` fora. O mapa completo vai em
-        // `amadeus.lexicon.all` (forma\tid\tmorph), ordenado por (id, forma)
-        // para ser determinístico.
-        let mut forms: Vec<String> = Vec::new();
-        for &(id, _, _, _) in compiler_lexicon.values() {
-            if forms.len() <= id as usize {
-                forms.resize(id as usize + 1, String::new());
-            }
-        }
+        // Fase 1 + re-treino: `forms` por id ainda perde formas do mesmo
+        // id (última vence, HashMap arbitrário) — daí `o/um` fora do
+        // `lex_forms` mesmo após o fix do mapa completo. O mapa completo
+        // vai em `amadeus.lexicon.all` (forma\tid\tmorph), ordenado por
+        // (id, forma). Para `lex_forms` (1 forma/id) ser determinístico e
+        // cobrir palavras-base, escolhe a **forma canônica**: mais curta,
+        // desempate alfabético. Ex.: id de {o, os} → "o"; {um, uma} → "um".
+        let mut forms_by_id: HashMap<u32, Vec<&String>> = HashMap::new();
         for (form, &(id, _, _, _)) in compiler_lexicon {
-            forms[id as usize] = form.clone();
+            forms_by_id.entry(id).or_default().push(form);
+        }
+        let max_id = forms_by_id.keys().copied().max().unwrap_or(0) as usize;
+        let mut forms: Vec<String> = vec![String::new(); max_id + 1];
+        for (&id, cands) in &forms_by_id {
+            let mut best = cands[0];
+            for &c in &cands[1..] {
+                if c.len() < best.len() || (c.len() == best.len() && *c < *best) {
+                    best = c;
+                }
+            }
+            forms[id as usize] = best.clone();
         }
         let mut all_entries: Vec<(&String, u32, u16)> = compiler_lexicon.iter()
             .map(|(f, &(id, morph, _, _))| (f, id, morph))

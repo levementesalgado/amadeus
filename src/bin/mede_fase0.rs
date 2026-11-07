@@ -335,6 +335,34 @@ fn eval_amadeus_iv(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)], train_le
     (ppl, n)
 }
 
+/// PPL_IV estratificada por faixa de contagem do alvo no train
+/// (frequente ≥100, médio 10–99, raro 1–9; mesma prob_lex do eval IV).
+/// Serve para ver onde o lambda em held-out ajuda — não troca os pesos por
+/// faixa (ver `docs/FASE1_RESULTADOS.md` §7).
+fn eval_amadeus_iv_by_band(
+    hc: &mut HyperCube,
+    held: &[(Vec<Token7>, Vec<u8>)],
+    train_lex_set: &HashSet<u32>,
+    lex_counts: &HashMap<u32, usize>,
+) -> ((f64, usize), (f64, usize), (f64, usize)) {
+    let sum_uni = hc.unigram_sum();
+    let (mut ll_f, mut n_f, mut ll_m, mut n_m, mut ll_r, mut n_r) = (0.0, 0usize, 0.0, 0usize, 0.0, 0usize);
+    for (toks, depths) in held {
+        for i in 1..toks.len() {
+            let lex = toks[i].lex;
+            if !train_lex_set.contains(&lex) { continue; }
+            let p = hc.prob_lex_fast_with_sum(&toks[..i], &depths[..i], lex, sum_uni).max(1e-12);
+            let lp = p.ln();
+            let c = lex_counts.get(&lex).copied().unwrap_or(0);
+            if c >= 100 { ll_f += lp; n_f += 1; }
+            else if c >= 10 { ll_m += lp; n_m += 1; }
+            else { ll_r += lp; n_r += 1; }
+        }
+    }
+    let ppl = |ll: f64, n: usize| if n == 0 { f64::INFINITY } else { (-ll / n as f64).exp() };
+    ((ppl(ll_f, n_f), n_f), (ppl(ll_m, n_m), n_m), (ppl(ll_r, n_r), n_r))
+}
+
 fn main() {
     let cfg = Cfg {
         heldout_frac: arg_f64("--heldout-frac").unwrap_or(0.1),
@@ -584,6 +612,12 @@ fn main() {
         let (ppl_post_iv, _) = eval_amadeus_iv(&mut frozen, &held_ps, &train_lex_set);
         println!("  held-out (3 iters): PPL={:.2} | IV={:.2} lambdas {:?}", ppl_post, ppl_post_iv,
             frozen.lambda.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
+        // Estratificação por faixa de contagem (medição, não pesos por faixa).
+        let mut lex_counts: HashMap<u32, usize> = HashMap::new();
+        for (toks, _) in &train_ps { for t in toks { *lex_counts.entry(t.lex).or_insert(0) += 1; } }
+        let ((pf, nf), (pm, nm), (pr, nr)) = eval_amadeus_iv_by_band(&mut frozen, &held_ps, &train_lex_set, &lex_counts);
+        println!("  IV por faixa (com lambdas held-out): freq(≥100) PPL={:.2} (n={}) | med(10-99) PPL={:.2} (n={}) | rara(1-9) PPL={:.2} (n={})",
+            pf, nf, pm, nm, pr, nr);
     }
 
     // Contexto fatorado (Fase 2): visões lex(4) + cls(9) + mix(4)
@@ -696,10 +730,14 @@ fn main() {
         match g.load_gguf("training/wikipedia_grammar.gguf") {
             Ok(_) => {
                 let forms: HashSet<String> = g.lex_forms.iter().filter(|f| !f.is_empty()).map(|f| f.to_lowercase()).collect();
+                let all_forms: HashSet<String> = g.form_to_id.keys().map(|f| f.to_lowercase()).collect();
                 let words: Vec<String> = prompt.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
                 let mut ok = 0; let mut miss: Vec<String> = Vec::new();
                 for w in &words { if forms.contains(w) { ok += 1; } else { miss.push(w.clone()); } }
-                println!("  prompt {:?}: {} / {} no GGUF lex_forms ({} formas) | fora: {:?}", prompt, ok, words.len(), forms.len(), miss.join(", "));
+                let mut ok_all = 0; let mut miss_all: Vec<String> = Vec::new();
+                for w in &words { if all_forms.contains(w) { ok_all += 1; } else { miss_all.push(w.clone()); } }
+                println!("  prompt {:?}: {} / {} no GGUF lex_forms ({} formas) | fora: {:?} | lexicon.all: {} / {} | fora: {:?}",
+                    prompt, ok, words.len(), forms.len(), miss, ok_all, words.len(), miss_all);
 
                 // top-1000 do train superfície
                 let mut sorted: Vec<(&String, &usize)> = train_counts.iter().collect();
@@ -708,7 +746,11 @@ fn main() {
                 let mut coberto = 0usize;
                 let mut faltando: Vec<String> = Vec::new();
                 for w in &top1000 { if forms.contains(w) { coberto += 1; } else if faltando.len() < 20 { faltando.push(w.clone()); } }
-                println!("  top-1000 train: {} / 1000 no GGUF | exemplos fora (≤20): {:?}", coberto, faltando);
+                let mut coberto_all = 0usize;
+                let mut faltando_all: Vec<String> = Vec::new();
+                for w in &top1000 { if all_forms.contains(w) { coberto_all += 1; } else if faltando_all.len() < 20 { faltando_all.push(w.clone()); } }
+                println!("  top-1000 train: {} / 1000 no GGUF lex_forms | exemplos fora (≤20): {:?} | lexicon.all: {} / 1000 | fora (≤20): {:?}",
+                    coberto, faltando, coberto_all, faltando_all);
                 // class marginal baseline já impresso acima
             }
             Err(e) => println!("  (GGUF não carregou: {})", e),
