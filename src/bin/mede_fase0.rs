@@ -586,6 +586,41 @@ fn main() {
             frozen.lambda.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
     }
 
+    // Contexto fatorado (Fase 2): visões lex(4) + cls(9) + mix(4)
+    {
+        println!("▸ Contexto fatorado (Fase 2: lex4 + cls9 + mix4, pesos iguais)...");
+        let mut factored = amadeus::amadeus_m::factored::FactoredCube::new();
+        let t0 = Instant::now();
+        for (toks, depths) in &train_ps { factored.train(toks, depths); }
+        let mut ll = 0.0; let mut n = 0;
+        let mut ll_iv = 0.0; let mut n_iv = 0;
+        for (toks, depths) in &held_ps {
+            for i in 1..toks.len() {
+                let p = factored.prob_lex(&toks[..i], &depths[..i], toks[i].lex).max(1e-12);
+                ll += p.ln(); n += 1;
+                if train_lex_set.contains(&toks[i].lex) { ll_iv += p.ln(); n_iv += 1; }
+            }
+        }
+        let ppl = if n == 0 { f64::INFINITY } else { (-ll / n as f64).exp() };
+        let ppl_iv = if n_iv == 0 { f64::INFINITY } else { (-ll_iv / n_iv as f64).exp() };
+        println!("  fatorado: PPL={:.2} (n={}) | IV={:.2} (n={}) ({:.1}s) visões {:?} pesos {:?}",
+            ppl, n, ppl_iv, n_iv, t0.elapsed().as_secs_f64(), factored.names, factored.weights);
+    }
+
+    // Tokenização (Fase 2, item 4): fração de raízes opacas e redução
+    {
+        let mut by_id: HashMap<u32, usize> = HashMap::new();
+        for (_, &(id, _, _, _)) in &compiler.lexicon {
+            *by_id.entry(id).or_insert(0) += 1;
+        }
+        let n_lex = by_id.len();
+        let n_formas = compiler.lexicon.len();
+        let opacas = by_id.values().filter(|&&c| c == 1).count();
+        let red = if n_formas > 0 { 1.0 - (n_lex as f64 / n_formas as f64) } else { 0.0 };
+        println!("▸ Tokenização: formas={} lex={} | raízes opacas (1 forma) {}/{} ({:.1}%) | redução {:.1}%",
+            n_formas, n_lex, opacas, n_lex, opacas as f64 / n_lex.max(1) as f64 * 100.0, red * 100.0);
+    }
+
     if !cfg.no_ablate {
         // Ablações com orçamento menor (--ablate-tokens) por tempo; o base usa o
         // orçamento completo. Para delta_IV justo, retreina também o base no

@@ -22,6 +22,7 @@ pub mod collatz;
 pub mod constitution;
 pub mod friction;
 pub mod hypercube;
+pub mod factored;
 pub mod hierarchical;
 pub mod pcfg;
 pub mod snn;
