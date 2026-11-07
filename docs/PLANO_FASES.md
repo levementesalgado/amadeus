@@ -14,12 +14,12 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 
 **Status: FASE 4 (RIGOR TOTAL) EM ANDAMENTO (2026-11-07).** Fases 0–3 +
 re-treino v5 + resample + pesos por faixa + KN absoluto descartado +
-re-clean dos 13 artefatos CONCLUÍDOS. **Fase 4 (esta):** A) bandas em
-produção (train com split held-out por artigo, estima e persiste);
-B) KN por continuação (pesquisa + implementação + teste); C) morfologia
-induzida (Morfessor/RSLP/UniMorph — pesquisa, aplicação, medição de
-opacas/PPL); D) narrativa v6 (sem corpus no disco — baixar ou registrar
-ausência). NÃO PARAR ATÉ TERMINAR.
+re-clean dos 13 artefatos + bandas em produção + morfologia induzida
+(1.074 raízes, opacas 95,1%→94,6%) CONCLUÍDOS. Ganhos escalares
+(`docs/GAINS_ESCALARES.md`): `MIN_SUPPORT` 3→**500** (IV 695→606, por
+faixa →634, rara 207k→125k). **Fase 4 (esta):** A/E ✅, C ✅; B
+continuação pesquisado, implementação pendente; D narrativa sem corpus.
+NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
