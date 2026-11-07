@@ -12,9 +12,12 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: PESOS POR FAIXA CONCLUÍDOS (2026-11-07).** Relatório em
-`docs/PESOS_FAIXA.md` (IV 806→750, rara 363k→209k). RESAMPLE + FASE 3 +
-RE-TREINO 14M V5 já concluídos. Próximo: KN por visão → Morfessor.
+**Status: TUDO O QUE É MECÂNICO CONCLUÍDO (2026-11-07).** Ver
+`docs/RESAMPLE_UNIFORME.md`, `docs/PESOS_FAIXA.md`, `docs/KN_NEGATIVO.md`
+(absolute-KN descartado por medição). **Aberto (pesquisa, não mecânico):**
+KN por continuação por visão, Morfessor/RSLP/UniMorph (95% opacas), bandas
+persistidas em produção (estimadas só no `mede`), mistura narrativa v6
+(sem `training/narrative/`), re-treino pós-limpeza dos 13 artefatos.
 NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
