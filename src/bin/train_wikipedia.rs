@@ -125,6 +125,27 @@ fn is_portuguese(text: &str) -> bool {
     tem_palavras_unicas || (tem_acentos && pt_pct > 0.02)
 }
 
+/// Filtro de frase em inglês (Fase 1): heurística por proporção de
+/// stopwords PT. Frases curtas e citações estrangeiras escapam do filtro
+/// por artigo; aqui, frase sem stopword PT e com stopword EN cai.
+fn is_english_sentence(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let n = text.split_whitespace().count().max(1) as f32;
+    const EN_SENT: &[&str] = &[" the ", " of ", " and ", " to ", " in ", " is ",
+        " that ", " it ", " for ", " with ", " as ", " was ", " on ", " be ",
+        " at ", " by ", " this ", " have ", " from ", " or ", " an ", " they ",
+        " which ", " are ", " will ", " not ", " but ", " can "];
+    const PT_SENT: &[&str] = &[" de ", " que ", " e ", " a ", " o ", " os ", " as ",
+        " um ", " uma ", " para ", " com ", " não ", " se ", " na ", " no ",
+        " por ", " mas ", " foi ", " do ", " da ", " dos ", " das ", " uma ",
+        " também ", " então ", " porque ", " quando ", " muito ", " era ", " ela ",
+        " pelo ", " pela "];
+    let en: usize = EN_SENT.iter().map(|w| lower.matches(w).count()).sum();
+    let pt: usize = PT_SENT.iter().map(|w| lower.matches(w).count()).sum();
+    if pt >= 2 { return false; }
+    (en as f32 / n) > 0.06 && en >= 2
+}
+
 /// Compilador único do projeto: léxico por raiz, descompilação
 /// determinística e morfologia em bitfield. Os binários de treino usam
 /// `Compiler::new("underworld")` — não existe mais um compilador local.
@@ -242,13 +263,15 @@ fn main() {
     // ─── FASE 3: Compilar tokens ───
     println!("▸ FASE 3: Compilando tokens...");
 
-    // Dividir em frases
-    let sentences: Vec<&str> = all_text
+    // Dividir em frases (Fase 1: descarta frase em inglês antes de compilar)
+    let raw_sentences: Vec<&str> = all_text
         .split(|c| c == '.' || c == '!' || c == '?')
         .filter(|s| s.trim().len() > 10)
         .collect();
+    let sentences: Vec<&str> = raw_sentences.iter().copied().filter(|s| !is_english_sentence(s)).collect();
+    let desc_en = raw_sentences.len() - sentences.len();
 
-    println!("  {} frases extraídas", sentences.len());
+    println!("  {} frases extraídas ({} em inglês descartadas)", sentences.len(), desc_en);
 
     // Limite de tokens. A tabela de contextos do CUBO cresce ~quadraticamente
     // com o corpus: 1,19M de tokens produz 7,67 milhões de contextos e ~3,6 GB

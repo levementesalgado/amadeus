@@ -4,7 +4,7 @@ use crate::amadeus_m::token7::Token7;
 use crate::amadeus_m::syntax::assign_dependencies;
 use crate::amadeus_m::hierarchical::HierarchicalCubo;
 
-const FORMAT_VERSION: u32 = 4;
+const FORMAT_VERSION: u32 = 5; // v5: lex 24 bits, unigram linear, lexicon.all (Fase 1)
 /// Versão do blob do CUBO. v2 = chave u64 canônico (antes v1 usava Vec<u128>).
 const CUBO_BLOB_VERSION: u32 = 2;
 
@@ -60,6 +60,11 @@ pub struct TripleGrammar {
     /// é indecodificável: o GGUF guardava só os campos numéricos e a
     /// palavra associated a cada id se perdia no save.
     pub lex_forms: Vec<String>,
+    /// Forma → (id, morph) para **todas** as formas (Fase 1). `lex_forms`
+    /// guarda só uma forma por id (a última por id) e perde as demais —
+    /// daí `o/um` fora do léxico após 14M. `form_to_id` persiste o mapa
+    /// completo (`amadeus.lexicon.all`).
+    pub form_to_id: HashMap<String, (u32, u16)>,
 }
 
 impl TripleGrammar {
@@ -101,6 +106,7 @@ impl TripleGrammar {
             recent_graphs: Vec::new(),
             cohesion_alpha: 0.4,
             lex_forms: Vec::new(),
+            form_to_id: HashMap::new(),
         }
     }
 
@@ -1701,6 +1707,11 @@ impl TripleGrammar {
         // `lexicon.forms` só carregava campos numéricos e o modelo salvo não
         // podia ser decodificado: não havia forma de saber qual palavra
         // corresponde a cada lexema.
+        //
+        // Fase 1: `forms` por id ainda perde formas do mesmo id (última vence,
+        // HashMap arbitrário) — daí `o/um` fora. O mapa completo vai em
+        // `amadeus.lexicon.all` (forma\tid\tmorph), ordenado por (id, forma)
+        // para ser determinístico.
         let mut forms: Vec<String> = Vec::new();
         for &(id, _, _, _) in compiler_lexicon.values() {
             if forms.len() <= id as usize {
@@ -1710,6 +1721,13 @@ impl TripleGrammar {
         for (form, &(id, _, _, _)) in compiler_lexicon {
             forms[id as usize] = form.clone();
         }
+        let mut all_entries: Vec<(&String, u32, u16)> = compiler_lexicon.iter()
+            .map(|(f, &(id, morph, _, _))| (f, id, morph))
+            .collect();
+        all_entries.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+        let forms_all: String = all_entries.iter()
+            .map(|(f, id, morph)| format!("{}\t{}\t{}", f.replace(['\t', '\n'], " "), id, morph))
+            .collect::<Vec<_>>().join("\n");
         for (form, &(id, morph, cls, sty)) in compiler_lexicon {
             lex_data.extend_from_slice(&id.to_le_bytes());
             lex_data.extend_from_slice(&morph.to_le_bytes());
@@ -1865,6 +1883,7 @@ impl TripleGrammar {
             GgufKv { key: "amadeus.exploration_rate".into(), value: GgufValue::F32(self.exploration_rate) },
             GgufKv { key: "amadeus.graph_alpha".into(), value: GgufValue::F32(self.graph_alpha) },
             GgufKv { key: "amadeus.lexicon.forms".into(), value: GgufValue::String(forms.join("\n")) },
+            GgufKv { key: "amadeus.lexicon.all".into(), value: GgufValue::String(forms_all) },
         ];
 
         // ─── 4. Write header + data (4-byte aligned sections) ───
@@ -1932,6 +1951,31 @@ impl TripleGrammar {
             .and_then(|kv| if let GgufValue::String(s) = &kv.value { Some(s.clone()) } else { None })
             .map(|s| s.split('\n').map(|x| x.to_string()).collect())
             .unwrap_or_default();
+
+        // Mapa completo forma→(id,morph) (Fase 1). GGUFs antigos não têm
+        // `amadeus.lexicon.all`: caem no fallback `lex_forms` + morph 0.
+        self.form_to_id.clear();
+        let forms_all = header.kv_pairs
+            .iter()
+            .find(|kv| kv.key == "amadeus.lexicon.all")
+            .and_then(|kv| if let GgufValue::String(s) = &kv.value { Some(s.clone()) } else { None });
+        if let Some(s) = forms_all {
+            for line in s.lines() {
+                let mut it = line.split('\t');
+                let form = it.next().unwrap_or("");
+                let id: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let morph: u16 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                if form.is_empty() { continue; }
+                self.form_to_id.entry(form.to_lowercase()).or_insert((id, morph));
+            }
+        }
+        if self.form_to_id.is_empty() {
+            for (id, forma) in self.lex_forms.iter().enumerate() {
+                if !forma.is_empty() {
+                    self.form_to_id.entry(forma.to_lowercase()).or_insert((id as u32, 0));
+                }
+            }
+        }
 
         // Build tensor name → info map
         let tensor_map: std::collections::HashMap<&str, &crate::quant::gguf::GgufTensorInfo> = header

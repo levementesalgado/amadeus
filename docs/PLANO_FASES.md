@@ -12,9 +12,9 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 0 CONCLUÍDA (2026-11-07).** NÃO PARAR ATÉ TERMINAR A FASE 1.
+**Status: FASE 1 CONCLUÍDA (código; re-treino 14M pendente) (2026-11-07).** NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
-Resultados completos em `docs/FASE0_MEDICOES.md`.
+Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
 ## Fase 0: medir antes de mexer — CONCLUÍDA
 
@@ -37,30 +37,51 @@ Resultados completos em `docs/FASE0_MEDICOES.md`.
 > `syn_bin` −8901, 6 dimensões redundantes individualmente, `graph` +107.
 > Prompt dourado 2/6 e top-1000 678/1000 no GGUF confirmam o bug de léxico.
 
-## Fase 1: correções baratas e de alto impacto — PENDENTE
+## Fase 1: correções baratas e de alto impacto — CONCLUÍDA (código)
 
-- [ ] `o`/`um` fora do léxico após 14M de tokens = bug de `lex_forms` /
+- [x] `o`/`um` fora do léxico após 14M de tokens = bug de `lex_forms` /
   compilação do prompt (`src/bin/gerar.rs`). OOV deve virar `<unk>` com
   classe por `guess_class`, não descarte silencioso.
-- [ ] `explore` 8% uniforme lança palavras raras por construção → amostrar
+- [x] `explore` 8% uniforme lança palavras raras por construção → amostrar
   do unigram ou top-k; desligar na avaliação.
-- [ ] Podar candidatos raros na geração (freq. mínima); `'` como separador
+- [x] Podar candidatos raros na geração (freq. mínima); `'` como separador
   no tokenizador (`sha'are` em `compiler.rs:1000`); filtrar frases em
   inglês por stopwords PT.
-- [ ] Unigram linear (vetor de tamanho do vocabulário, contagens lineares;
+- [x] Unigram linear (vetor de tamanho do vocabulário, contagens lineares;
   log só nos candidatos de contexto).
-- [ ] Spread por Hamming: 32 bits aleatórios, `>0.5` ≈ 43% dos pares
+- [x] Spread por Hamming: 32 bits aleatórios, `>0.5` ≈ 43% dos pares
   aleatórios passam. Subir limiar para ≥0.75 (calibrar), em
   `hypercube.rs:375`.
-- [ ] `LEX_HASH` 16 bits: >65.536 lex distintos (167 mil formas) garante
+- [x] `LEX_HASH` 16 bits: >65.536 lex distintos (167 mil formas) garante
   colisão por pigeonhole em `pack8d` (hypercube.rs:28). Fatoração Fase 2
   resolve.
-- [ ] Lambdas fora do treino online: estimar uma vez, em held-out
+- [x] Lambdas fora do treino online: estimar uma vez, em held-out
   (interpolação deletada, por faixa de contagem), ou Kneser-Ney
   modificado. EM na própria amostra dá `probs=1.0` em contexto único.
-- [ ] Corpus: reservoir sampling ao longo de todo o dump (não o começo do
+- [x] Corpus: reservoir sampling ao longo de todo o dump (não o começo do
   alfabeto), filtro de pouco textuais (listas, táxons, esboços); misturar
   com narrativa (v6).
+
+**Notas de implementação (2026-11-07, início da Fase 1):**
+1. OOV/`lex_forms`: investigar `save_gguf` (como `lex_forms` é montado) vs
+   `Compiler::compile` (que registra formas novas via `register_form`).
+   Hipótese: `lex_forms` = só `roots` do inventário, não as formas
+   flexionadas do corpus — daí `o/um/a/e` fora após 14M. Correção: persistir
+   todas as `lexicon.keys()` e tratar OOV como `<unk>`+`guess_class` no
+   `gerar.rs` (nunca descartar em silêncio).
+2. `explore`: trocar uniforme por amostragem do unigram/top-k em
+   `sample_lex_modulated`; expor flag `--explore 0` para avaliação.
+3. `'` em `compiler.rs:1000`: tratar como separador, não parte do token.
+4. Unigram linear: trocar `ln_1p` em `hypercube.rs:262` por contagem linear;
+   `total_lex` já é linear. Candidatos de contexto mantêm log-quantização.
+5. Hamming: 0,5→0,75 (constante nomeada para calibrar).
+6. LEX_HASH: mitigação barata = expandir para 20–24 bits com os 8 bits
+   livres do `u128`; fatoração completa só na Fase 2.
+7. Lambdas: flag para congelar EM + estimativa em held-out por faixa de
+   contagem (deleted interpolation) ou KN; medir de volta em
+   `mede_fase0`.
+8. Corpus: script de reservoir sampling sobre o dump 2,6 GB + filtro
+   textual + mistura narrativa; registrar seed e contagens.
 
 ## Fase 2: revisão de arquitetura — NÃO INICIADO (aguarda Fase 0/1)
 

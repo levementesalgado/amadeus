@@ -569,6 +569,23 @@ fn main() {
     println!("  lambdas (ordem 1..{}): {:?}", cfg.order, base.lambda.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
     println!("  soma lambdas={:.6} | subnormal(<1e-6): {}", lam_sum, has_subnormal);
 
+    // Lambdas fora do treino online (Fase 1): congela e estima em held-out.
+    {
+        println!("▸ Lambdas em held-out (Fase 1: congelado → em_train_lambdas_heldout)...");
+        let mut frozen = HyperCube::new(cfg.order).with_dim_mask(DIM_ALL);
+        frozen.freeze_lambda = true;
+        for (toks, depths) in &train_ps { frozen.train(toks, depths); }
+        let (ppl_pre, _, _) = eval_amadeus_precomputed(&mut frozen, &held_ps);
+        let (ppl_pre_iv, _) = eval_amadeus_iv(&mut frozen, &held_ps, &train_lex_set);
+        println!("  congelado (geométrico): PPL={:.2} | IV={:.2} lambdas {:?}", ppl_pre, ppl_pre_iv,
+            frozen.lambda.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
+        frozen.em_train_lambdas_heldout(&held_ps[..held_ps.len().min(3000.max(100))], 3);
+        let (ppl_post, _, _) = eval_amadeus_precomputed(&mut frozen, &held_ps);
+        let (ppl_post_iv, _) = eval_amadeus_iv(&mut frozen, &held_ps, &train_lex_set);
+        println!("  held-out (3 iters): PPL={:.2} | IV={:.2} lambdas {:?}", ppl_post, ppl_post_iv,
+            frozen.lambda.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
+    }
+
     if !cfg.no_ablate {
         // Ablações com orçamento menor (--ablate-tokens) por tempo; o base usa o
         // orçamento completo. Para delta_IV justo, retreina também o base no

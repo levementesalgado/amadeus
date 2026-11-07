@@ -293,7 +293,8 @@ fn subtype_of(word: &str, class: u8) -> u8 {
 }
 
 /// Classe provável a partir da terminação, usada quando a raiz é nova.
-fn guess_class(word: &str) -> u8 {
+/// Visível para binários (ex.: `<unk>` com classe estimada, Fase 1).
+pub fn guess_class(word: &str) -> u8 {
     const ARTIGOS: &[&str] = &["o", "a", "os", "as", "um", "uma", "uns", "umas"];
     const PREPS: &[&str] = &[
         "de", "do", "da", "dos", "das", "em", "no", "na", "nos", "nas",
@@ -1003,7 +1004,9 @@ impl Compiler {
         let mut current = String::new();
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
-            if ch.is_alphabetic() || ch == '\'' {
+            // `'` é separador (Fase 1), não parte do token: "sha'are" vira
+            // "sha" + "'" + "are" em vez de um léxico próprio.
+            if ch.is_alphabetic() {
                 current.push(ch);
             } else if ch == '-' && !current.is_empty()
                 && chars.peek().is_some_and(|c| c.is_alphanumeric())
