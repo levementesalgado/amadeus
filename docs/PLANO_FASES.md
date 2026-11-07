@@ -12,10 +12,10 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: RESAMPLE + RE-TREINO UNIFORME CONCLUÍDOS (2026-11-07).** Rapport em
-`docs/RESAMPLE_UNIFORME.md` (3000 uniformes, PPL 524 IV, volta a bater KN
-713 vs 755; faixa rara 363k). FASE 3 + RE-TREINO 14M V5 já concluídos.
-Próximo: pesos por faixa de contagem. NÃO PARAR ATÉ TERMINAR.
+**Status: PESOS POR FAIXA CONCLUÍDOS (2026-11-07).** Relatório em
+`docs/PESOS_FAIXA.md` (IV 806→750, rara 363k→209k). RESAMPLE + FASE 3 +
+RE-TREINO 14M V5 já concluídos. Próximo: KN por visão → Morfessor.
+NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
