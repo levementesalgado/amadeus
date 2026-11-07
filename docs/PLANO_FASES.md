@@ -156,10 +156,13 @@ trava regressão para a Fase 2 não regredir. Ordem: (1) auditar README,
   em `docs/PESQUISA_MORFOLOGIA_KN.md` (Kneser & Ney 1995; Chen & Goodman
   1998); absoluto descartado em `docs/KN_NEGATIVO.md`. Implementação
   superposta ao JM por faixa pendente.
-- [~] C) Morfologia induzida: pesquisa feita (Morfessor BSD-2 2.0.6,
+- [x] C) Morfologia induzida: pesquisa feita (Morfessor BSD-2 2.0.6,
   RSLP Orengo & Huyck, Snowball-PT, UniMorph pendente de licença);
-  Morfessor treinado (50k tipos, 128s, 7 épocas) e segmentação medido
-  (84,1% segmenta >1); integração (inventário extra) pendente.
+  Morfessor treinado (116k tipos, 273 s) e inventário de **1.074 raízes**
+  integrado via `AMADEUS_EXTRA_ROOTS` (`data/morfessor_roots.txt`),
+  re-treino de produção e re-medição em `docs/MORFESSOR.md`
+  (opacas 95,1%→94,6%, IV 704→695; fallback subpalavra fica como
+  próximo passo arquitetural).
 - [ ] D) Narrativa v6: `training/narrative/` não existe — baixar (domínio
   público) ou registrar ausência como limitação permanente.
 
