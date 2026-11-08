@@ -98,3 +98,9 @@ sublemas. Nenhum muda produção sem número held-out positivo.
    `lexicon.all` os dois cobrem 1000/1000 porque as partes contam como
    cobertura. Qualidade visual da geração é do usuário (AGENTS.md);
    mantido opt-in, default segue sem subpalavra.
+
+   **Avaliação do usuário (2026-11-08):** a geração com subpalavra tenta
+   aumentar um pouco a complexidade mas parece sem lastro; vantagem é a
+   densidade (molde que consumiu menos token por palavra). **Ação:**
+   manter o subpalavra (código opt-in + GGUFs) e buscar melhorar a
+   qualidade — fila da Fase 7.

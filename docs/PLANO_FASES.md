@@ -186,6 +186,28 @@ faixa; `explore` segue global — ver `docs/FASE5_OTIMIZACOES.md`); 4
 `uni` ✅ (13.456 textos, 82 MB); `wik` ✅ streaming por reservatório
 (`--taxonomy wik`), download em curso. Fase 5 fechada no mecânico.
 
+## Fase 6: mistura maior + subpalavra — CONCLUÍDA (2026-11-08)
+
+- v7 (`wikipedia_v7.gguf`, 1,3 GB): mistura + subpalavra persistida.
+- Controle v7c (mesma mistura, sem subpalavra).
+- Métrica de PPL por palavra reconstruída (`a87e139`).
+
+## Fase 7: melhorar a qualidade da geração — EM ANDAMENTO (2026-11-08)
+
+Avaliação do usuário sobre a geração com subpalavra: tenta aumentar a
+complexidade mas parece sem lastro; vantagem é a densidade (menos token
+por palavra). **Ação:** manter o subpalavra (opt-in + GGUFs) e buscar
+melhorar a qualidade. Fila:
+
+1. **Geração em dois-fases (fatorado) como default** — IV medido melhor
+   (409 vs 606) que a cascata simples; hoje só com `--dois-fases`.
+   Comparar (usuário julga).
+2. **Curto-circuito do "sem lastro"**: pesos/temperatura por faixa e o
+   `explore` realimentado; medir taxa de palavra fora do dicionário
+   na geração (métrica objetiva de "lastro").
+3. **Mistura narrativa no v7**: checar coesão com a narrativa pub na
+   geração (o v7c saiu curto, 16/30 tokens, no teste dois-fases).
+
 **Notas (2026-11-07, início da Fase 5):** Cada escalar fecha com: código
 + teste + número held-out + doc. Produção (`wikipedia_narr.gguf`) só muda
 quando o ganho no clone da Fase 0 for positivo.
