@@ -43,21 +43,25 @@ visual/subjetivo da temperatura por faixa é do usuário (AGENTS.md);
 comparar com: `gerar --seed 7 "o Brasil é um país grande"` vs
 `AMADEUS_TEMP_BAND=1 gerar --seed 7 "o Brasil é um país grande"`.
 
-## 4. Carolina `wik`/`uni` como wiki adicional — `uni` disponível
+## 4. Carolina `wik`/`uni` como wiki adicional — ✅ FECHADO (2026-11-08)
 
-- `tools/carolina_load.py` agora aceita `--taxonomy uni` (antes só `pub`).
-- Baixado: **26.409 docs → 13.456 elegíveis, 82 MB** em
+- `tools/carolina_load.py` aceita `--taxonomy uni|wik` (antes só `pub`).
+- `uni`: **26.409 docs → 13.456 elegíveis, 82 MB** em
   `training/wikipedia_carolina_uni/` (o filtro textual descarta metade;
   muitos `uni` são curtos/dissertativos fracionados).
-- Uso como wiki adicional no treino: `--wiki-dir training/wikipedia_carolina_uni`
-  (ou misturar com o `wikipedia_resampled`). É domínio acadêmico —
-  avaliar coesão com a enciclopédia antes de produção.
-- `wik` (5,3 GB, ~957k docs) continua pendente: exige streaming
-  (o script carrega tudo em memória) — próximo passo se o `uni` voltar
-  positivo.
+- `wik`: **957.501 docs escaneados → 261.914 elegíveis → reservatório
+  de 3000 (26 MB)** em `training/wikipedia_carolina_wik/`, via streaming
+  por arquivo com amostragem por reservatório (seed 42). 695.587
+  descartados pelo filtro textual/literatura.
+- Uso como wiki adicional no treino: `--wiki-dir training/wikipedia_carolina_wik`
+  (ou `--wiki-dir training/wikipedia_carolina_uni`). É domínio
+  enciclopédico/acadêmico — avaliar coesão com o `wikipedia_resampled`
+  antes de produção. Licença: citar Carolina (Crespo et al.,
+  arXiv:2303.16098); textos com licenças múltiplas devem ser observadas.
 
 ## Pendente arquitetural
 
-Palavra opaca → *k* tokens (vocabulário subpalavra no `Compiler`, com
-`lex` composto), e streaming para `wik`. Ambos com custo alto e
-retorno incerto; nenhum muda produção sem número held-out positivo.
+Palavra opaca → *k* tokens: **feito** (acima, opt-in). Resta só, se o
+modo subpalavra virar default, a PPL por palavra reconstruída e um
+re-treino de produção com `AMADEUS_SUBWORD=1` para o GGUF persistir os
+sublemas. Nenhum muda produção sem número held-out positivo.
