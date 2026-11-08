@@ -65,3 +65,19 @@ Palavra opaca → *k* tokens: **feito** (acima, opt-in). Resta só, se o
 modo subpalavra virar default, a PPL por palavra reconstruída e um
 re-treino de produção com `AMADEUS_SUBWORD=1` para o GGUF persistir os
 sublemas. Nenhum muda produção sem número held-out positivo.
+
+## Fase 6 (2026-11-08)
+
+1. **Re-treino v7 com mistura maior + subpalavra persistida** ✅
+   (`training/wikipedia_v7.gguf`, 1,3 GB): mistura `mistura_v7`
+   (resampled + Carolina wik 3000, symlinks) + narrativa pub,
+   `AMADEUS_SUBWORD=1`, spills `training/spills/v7`. Verificado:
+   bandas 9/9 somando 1,0; prompt 6/6; `lexicon.all` 1000/1000;
+   `form_to_id` 282k / `lex_forms` 229k; geração (`--seed 7`) mostra
+   sublemas regrudados (`Alta internacionalizado`, `democrata-republicano`).
+   Tokens compilados maiores que o narr (held_ps 28.047 vs 13.114 frases).
+2. **PPL por palavra reconstruída** ✅ (`a87e139`): subpalavra por token
+   IV 609 (≈ base 606), por **palavra reconstruída 2567 vs 1433 da base**
+   — cada parte multiplica outro fator ≤1. Mantém opt-in até calibração.
+3. **Controle sem subpalavra** (mesma mistura v7, sem `AMADEUS_SUBWORD`)
+   em treino — isola o efeito do corpus. Resultado pendente.
