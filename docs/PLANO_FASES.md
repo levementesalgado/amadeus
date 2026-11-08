@@ -12,12 +12,9 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 4 FECHADA NO QUE É MECÂNICO (2026-11-07).** Fases 0–3 +
-re-treino v5 + resample + pesos por faixa + KN absoluto descartado +
-re-clean + bandas em produção + morfologia induzida (1.074 raízes) +
-`MIN_SUPPORT` 3→500 + pesos por visão (≈0) + continuação mínima
-(negativa, 606→614) + narrativa v6 via Carolina `pub` (21 textos,
-`docs/NARRATIVA_CAROLINA.md`) CONCLUÍDOS. D ✅. NÃO PARAR ATÉ TERMINAR.
+**Status: FASE 4 CONCLUÍDA + FASE 5 EM ANDAMENTO (2026-11-07).** Todas as
+mecânicas aplicadas e anotadas; otimizações maiores na fila da Fase 5.
+NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
@@ -161,14 +158,31 @@ trava regressão para a Fase 2 não regredir. Ordem: (1) auditar README,
   re-treino de produção e re-medição em `docs/MORFESSOR.md`
   (opacas 95,1%→94,6%, IV 704→695; fallback subpalavra fica como
   próximo passo arquitetural).
-- [ ] D) Narrativa v6: `training/narrative/` não existe — baixar (domínio
-  público) ou registrar ausência como limitação permanente.
+- [x] D) Narrativa v6: resolvida via Carolina `pub` (21 textos de
+  domínio público, `tools/carolina_load.py`, `docs/NARRATIVA_CAROLINA.md`;
+  treino com mistura em `wikipedia_narr.gguf`, 676 MB, bandas 9/9).
 
 **Notas (2026-11-07, início da Fase 4):** Este arquivo é a pauta persistente
 (não remover sem ordem expressa). Ordem de execução: A (mecânico, pré-requisito
 de qualquer número de produção) → B (médio) → C (pesquisa) → D (externo).
 Cada item só fecha com: commit de código + teste direcionado +
 `cargo check --all-targets` + número medido em held-out + doc.
+
+## Fase 5: aplicações reais totais — EM ANDAMENTO (2026-11-07)
+
+Fila de otimizações maiores (ordem de retorno/custo):
+
+1. **Modified KN completo por visão** (`d₁,d₂,d₃₊` de Chen & Goodman
+   estimados dos histogramas por cubo; opt-in, sem mudar default).
+2. **Fallback subpalavra** — palavra opaca vira k tokens (`Compiler` além
+   de `resolve_root` opaco). Ataca os 94,6% de opacas de verdade.
+3. **Temp/`explore` por faixa na geração** — hoje globais; `T(freq)<T(rara)`.
+4. **`wik`/`uni` Carolina** como wiki adicional (`carolina_load.py` já
+   aceita a taxonomia).
+
+**Notas (2026-11-07, início da Fase 5):** Cada escalar fecha com: código
++ teste + número held-out + doc. Produção (`wikipedia_narr.gguf`) só muda
+quando o ganho no clone da Fase 0 for positivo.
 
 ## Perguntas da lousa restantes
 

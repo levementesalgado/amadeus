@@ -127,6 +127,11 @@ pub struct HyperCube {
     // pesos de interpolação fixos
     pub lambda: Vec<f32>,
     pub unigram_weight: f32,
+    /// Descontos KN modificados (Chen & Goodman 1998): `[D1, D2, D3+]`
+    /// para contagens 1, 2, ≥3, estimados dos histogramas do próprio cubo
+    /// (`compute_kn_discounts`). Quando `Some`, substitui o desconto único
+    /// `kn_discount` em `prob_lex_fast_with_sum` e `dist_raw`.
+    pub kn_discounts: Option<[f32; 3]>,
     /// Contagens de continuação (KN, Kneser & Ney 1995): nº de contextos
     /// distintos por lex em `table+pending` (shards não varridos — limitação
     /// documentada). Vazio até `compute_continuation()` ser chamado.
@@ -178,6 +183,7 @@ impl HyperCube {
             total_lex: 0.0,
             lambda,
             unigram_weight,
+            kn_discounts: None,
             cont: HashMap::new(),
             cont_total: 0.0,
             lambdas_by_band: None,
@@ -218,6 +224,55 @@ impl HyperCube {
                 self.cont_total += 1.0;
             }
         }
+    }
+
+    /// Histagrama de contagens brutas (`c` candidatos com count==1,2,3,4…).
+    /// `count()` já é o float decodificado do `u16` log-quantizado; o
+    /// arredondamento recupera o inteiro aproximado.
+    fn count_histogram(&self) -> HashMap<u64, usize> {
+        let mut h: HashMap<u64, usize> = HashMap::new();
+        for (_, cands, _) in self.table.iter() {
+            for c in cands {
+                let k = c.count().round().max(1.0) as u64;
+                *h.entry(k).or_insert(0) += 1;
+            }
+        }
+        for (_, cands, _) in self.pending.iter() {
+            for c in cands {
+                let k = c.count().round().max(1.0) as u64;
+                *h.entry(k).or_insert(0) += 1;
+            }
+        }
+        h
+    }
+
+    /// Estima descontos modificados (Chen & Goodman 1998):
+    /// `D_c = c − (c+1)·(N_{c+1}/N_c)·(N_1/(N_1+2·N_2))`, e `D3+` com `c=3`.
+    /// Limita a `[0.05, 1.0]`. Sem histograma real, cai para `[0.4, 0.6, 0.8]`.
+    pub fn compute_kn_discounts(&mut self) {
+        let h = self.count_histogram();
+        let n1 = *h.get(&1).unwrap_or(&0) as f64;
+        let n2 = *h.get(&2).unwrap_or(&0) as f64;
+        let n3 = *h.get(&3).unwrap_or(&0) as f64;
+        let n4 = *h.get(&4).unwrap_or(&0) as f64;
+        if n1 <= 0.0 {
+            self.kn_discounts = Some([0.4, 0.6, 0.8]);
+            return;
+        }
+        let base = n1 / (n1 + 2.0 * n2).max(1.0);
+        let d1 = (1.0 - 2.0 * (n2 / n1.max(1.0)) * base).clamp(0.05, 1.0);
+        let d2 = (2.0 - 3.0 * (n3 / n2.max(1.0)) * base).clamp(0.05, 1.0);
+        let d3 = (3.0 - 4.0 * (n4 / n3.max(1.0)) * base).clamp(0.05, 1.0);
+        self.kn_discounts = Some([d1 as f32, d2 as f32, d3 as f32]);
+    }
+
+    /// Desconto aplicável a uma contagem (modified KN ou absoluto único).
+    #[inline]
+    fn discount_for(&self, count: f64) -> f64 {
+        if let Some(d) = self.kn_discounts {
+            let c = count.round() as u64;
+            if c == 1 { d[0] as f64 } else if c == 2 { d[1] as f64 } else { d[2] as f64 }
+        } else { self.kn_discount as f64 }
     }
 
     /// Habilita spill para disco. A partir daqui `train()` acumula em
@@ -643,7 +698,9 @@ impl HyperCube {
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
         let min_sup = min_support();
+        let kn_mod = std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1");
         let kn_disc = self.kn_discount;
+        let kn_discs = self.kn_discounts; // cópia antes do borrow mutável
         let mut numerator = 0.0f64;
         let mut denom = 0.0f64;
 
@@ -654,21 +711,33 @@ impl HyperCube {
                 .collect();
             let lam = self.lambda_for(n - 1, target);
             if lam <= 0.0 { continue; }
-            if let Some(view) = self.lookup_ctx(&ctx) {
+            // Segurança: snapshot das candidatas para soltar o borrow antes
+            // de ler `self` no discount (borrow-checker).
+            let snapshot: Option<(f32, Vec<(u32, f32)>)> = self.lookup_ctx(&ctx).and_then(|view| {
                 if view.sum > 0.0 {
-                    let support = (view.sum / min_sup).min(1.0);
+                    Some((view.sum, view.items.iter().map(|c| (c.lex, c.count())).collect()))
+                } else { None }
+            });
+            if let Some((sum, items)) = snapshot {
+                if sum > 0.0 {
+                    let support = (sum / min_sup).min(1.0);
                     let w = (lam * support) as f64;
                     if w <= 0.0 { continue; }
                     denom += w;
-                    for c in view.items {
-                        // Candidate é packed: lê por valor
-                        let lex = c.lex;
+                    for (lex, count) in items {
                         if lex != target { continue; }
-                        if c.count() < min_cand { continue; }
-                        let cnt = if kn_disc > 0.0 {
-                            ((c.count() - kn_disc).max(0.01)) as f64
-                        } else { c.count() as f64 };
-                        numerator += w * (cnt / view.sum as f64);
+                        if count < min_cand { continue; }
+                        let cnt = if kn_mod && kn_discs.is_some() {
+                            let d = match count.round() as u64 {
+                                1 => kn_discs.unwrap()[0] as f64,
+                                2 => kn_discs.unwrap()[1] as f64,
+                                _ => kn_discs.unwrap()[2] as f64,
+                            };
+                            ((count as f64 - d).max(0.01)) as f64
+                        } else if kn_disc > 0.0 {
+                            ((count - kn_disc).max(0.01)) as f64
+                        } else { count as f64 };
+                        numerator += w * (cnt / sum as f64);
                         break;
                     }
                 }
@@ -716,7 +785,9 @@ impl HyperCube {
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
         let min_sup = min_support();
+        let kn_mod = std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1");
         let kn_disc = self.kn_discount;
+        let kn_discs = self.kn_discounts; // cópia antes do loop
 
         let max_n = self.order.min(history.len());
         for n in 1..=max_n {
@@ -752,8 +823,16 @@ impl HyperCube {
                         if lam <= 0.0 { continue; }
                         let w = lam * support;
                         if w <= 0.0 { continue; }
-                        // Suavização KN absoluta (Fase 2, item 3): desconto D.
-                        let cnt = if kn_disc > 0.0 {
+                        // Suavização KN (Fase 2, item 3): modificada por contagem
+                        // quando AMADEUS_KN_MOD=1, senão desconto único.
+                        let cnt: f32 = if kn_mod && kn_discs.is_some() {
+                            let d = match count.round() as u64 {
+                                1 => kn_discs.unwrap()[0],
+                                2 => kn_discs.unwrap()[1],
+                                _ => kn_discs.unwrap()[2],
+                            };
+                            (count - d).max(0.01)
+                        } else if kn_disc > 0.0 {
                             (count - kn_disc).max(0.01)
                         } else { count };
                         *dist.entry(lex).or_insert(0.0) += w * cnt / sum;
@@ -837,10 +916,17 @@ impl HyperCube {
         }
 
         let t = temp.max(0.01);
+        let t_band = std::env::var("AMADEUS_TEMP_BAND").is_ok_and(|v| v == "1");
         let mut sum = 0.0f64;
         let mut probs: Vec<(u32, f64)> = Vec::new();
         for (&lx, &prob) in &dist {
-            let w = (prob as f64).powf(1.0 / t as f64);
+            // Tempera por faixa (Fase 5, item 3): frequentes mais
+            // determinísticos, raros mais exploratórios. Só geração.
+            let tc = if t_band {
+                let c = self.unigram.get(&lx).copied().unwrap_or(0.0);
+                t * if c >= 100.0 { 0.7 } else if c >= 10.0 { 1.0 } else { 1.3 }
+            } else { t };
+            let w = (prob as f64).powf(1.0 / tc.max(0.01) as f64);
             if w > 0.0 { sum += w; probs.push((lx, w)); }
         }
         if sum <= 0.0 { return 0; }
