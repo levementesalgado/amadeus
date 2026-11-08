@@ -175,10 +175,30 @@ impl Lexico {
                     tokens.push(Token7::new(id, morph));
                 }
                 None => {
-                    desconhecidas.push(palavra.to_string());
-                    let cls = guess_class(&baixa);
-                    let morph = morph_from_class(cls, 0, 0, 0, 0);
-                    tokens.push(Token7::new(LEX_UNK, morph));
+                    // Fallback prefixal (Fase 5, item 2, mecânico): OOV cujo
+                    // prefixo mais longo conhecido (≥3 chars) existe no
+                    // léxico vira o token da raiz em vez de `<unk>`. Sem
+                    // inventário pelas 521 raízes, o prefixo acerta
+                    // composição ("antinatural"→"natural") e derivação
+                    // prefixal. Completo (palavra→k tokens) é arquitetural.
+                    let mut resgatado: Option<(u32, u16)> = None;
+                    let chars: Vec<char> = baixa.chars().collect();
+                    for end in (3..chars.len()).rev() {
+                        let pref: String = chars[..end].iter().collect();
+                        if let Some(&id) = self.forma_para_id.get(&pref) {
+                            let morph = self.forma_para_morph.get(&pref).copied().unwrap_or(0);
+                            resgatado = Some((id, morph));
+                            break;
+                        }
+                    }
+                    if let Some((id, morph)) = resgatado {
+                        tokens.push(Token7::new(id, morph));
+                    } else {
+                        desconhecidas.push(palavra.to_string());
+                        let cls = guess_class(&baixa);
+                        let morph = morph_from_class(cls, 0, 0, 0, 0);
+                        tokens.push(Token7::new(LEX_UNK, morph));
+                    }
                 }
             }
         }

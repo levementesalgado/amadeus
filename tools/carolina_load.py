@@ -84,7 +84,7 @@ TAXONOMIES = {
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--taxonomy", choices=["pub"], default="pub")
+    ap.add_argument("--taxonomy", choices=["pub", "uni", "soc"], default="pub")
     ap.add_argument("--out", default="training/narrative_carolina")
     ap.add_argument("--k", type=int, default=0, help="0 = tudo (pub tem 26 docs)")
     args = ap.parse_args()

@@ -325,6 +325,7 @@ fn train_hypercube_precomputed(seqs: &[(Vec<Token7>, Vec<u8>)], order: usize, di
 
 fn eval_amadeus_precomputed(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)]) -> (f64, usize, f64) {
     if std::env::var("AMADEUS_KN_CONT").is_ok_and(|v| v == "1") { hc.compute_continuation(); }
+    if std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1") { hc.compute_kn_discounts(); }
     let mut ll = 0.0; let mut n = 0;
     for (toks, depths) in held {
         let (l, c) = hc.seq_logprob(toks, depths);
@@ -336,6 +337,7 @@ fn eval_amadeus_precomputed(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)])
 
 fn eval_amadeus_iv(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)], train_lex_set: &HashSet<u32>) -> (f64, usize) {
     if std::env::var("AMADEUS_KN_CONT").is_ok_and(|v| v == "1") { hc.compute_continuation(); }
+    if std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1") { hc.compute_kn_discounts(); }
     let sum_uni = hc.unigram_sum();
     let mut ll = 0.0; let mut n = 0;
     for (toks, depths) in held {
@@ -659,6 +661,12 @@ fn main() {
         let mut factored = amadeus::amadeus_m::factored::FactoredCube::new();
         let t0 = Instant::now();
         for (toks, depths) in &train_ps { factored.train(toks, depths); }
+        if std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1") {
+            for v in factored.views.iter_mut() { v.compute_kn_discounts(); }
+            for (i, v) in factored.views.iter().enumerate() {
+                if let Some(d) = v.kn_discounts { println!("  KN-MOD visão {} (ord{}): D1={:.3} D2={:.3} D3+={:.3}", factored.names[i], v.order, d[0], d[1], d[2]); }
+            }
+        }
         let mut ll = 0.0; let mut n = 0;
         let mut ll_iv = 0.0; let mut n_iv = 0;
         for (toks, depths) in &held_ps {
