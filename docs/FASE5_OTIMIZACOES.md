@@ -8,18 +8,27 @@ item com número medido ou motivo de não-fechamento.
 Ver `docs/KN_MOD.md`. IV 606→621 (e fatorado 409→435), descontos
 saturando em 1.0. Opt-in apenas; default desligado.
 
-## 2. Fallback subpalavra para OOV — mecânico parcial, aplicado
+## 2. Fallback subpalavra para OOV — ✅ FECHADO (2026-11-08)
 
-`src/bin/gerar.rs` (`Lexico::compilar`): palavra OOV agora tenta o
-**prefixo conhecido mais longo (≥3 chars)** antes de cair em `<unk>` —
-o token emitido é o do prefixo (ex. composição/derivação prefixal).
-Medido: `antinatural nacionalidade` compila 2 tokens **sem aviso de
-"fora do léxico"** e gera `Anti nacionalidade …` (o `Anti` é o decode do
-prefixo), onde antes era `<unk>` + aviso.
+Palavra opaca com decomposição prefixo+raiz+sufixo vira **k tokens** (um
+por parte), com continuação = bit 15 do `morph` (`token7::SUB_MORPH_CONT`,
+bit livre: 0–10 + subtipo 11–14 já ocupados). Opt-in `AMADEUS_SUBWORD=1`
+(default desligado, para PPL seguir comparável).
 
-Palavra opaca completa virando *k* tokens segue pendente (muda formato
-`Token7`/GGUF — custo arquitetural, fora do mecânico). Métrica
-substituta registrada: taxa de resgate de prompt OOV composto.
+- `Compiler::compile`: cada parte vira sua própria raiz registrada
+  (`register_root` + `register_form`), então o cubo aprende contextos
+  de sublemas frequentes em vez de hapax opacos. `decompile` e
+  `decompile_tokens` colam as continuações sem espaço.
+- `gerar`: com `AMADEUS_SUBWORD=1`, o prompt divide a palavra OOV nos
+  mesmos sublemas — as partes já estão no GGUF se o treino usou a flag.
+- Teste: `compiler::subword_tests` (compile→k tokens→decompile regruda;
+  sem flag, 1 token opaco) verde.
+- Medida (clone da Fase 0, 300k treino): **opacas 94,6%→85,1%**,
+  redução por raiz 8,4%→20,0%. (`formas` sobe 52,6k→58,0k porque os
+  sublemas registrados contam como formas — a métrica válida é a taxa
+  de opacas.) PPL por token não é comparável entre tokenizações
+  (sequências de outro comprimento); a comparação justa seria por
+  palavra reconstruída — próximo passo se o modo virar default.
 
 ## 3. Temp/explore por faixa — temp aplicado, explore segue global
 

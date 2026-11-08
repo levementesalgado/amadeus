@@ -30,8 +30,9 @@
 
 use amadeus::amadeus_m::compiler::guess_class;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
+use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
 use amadeus::amadeus_m::syntax::assign_dependencies;
-use amadeus::amadeus_m::token7::{Token7, morph_from_class};
+use amadeus::amadeus_m::token7::{Token7, morph_from_class, SUB_MORPH_CONT};
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -135,6 +136,10 @@ struct Lexico {
     forma_para_id: HashMap<String, u32>,
     forma_para_morph: HashMap<String, u16>,
     classes: HashMap<u32, u8>,
+    /// Inventário morfológico para o fallback subpalavra (Fase 5, item 2).
+    /// `Some` só quando `AMADEUS_SUBWORD=1`; no treino, as partes já
+    /// viraram formas no GGUF, então o prompt as encontra aqui.
+    affixes: Option<AffixVocabulary>,
 }
 
 impl Lexico {
@@ -154,7 +159,13 @@ impl Lexico {
                 }
             }
         }
-        Self { forma_para_id, forma_para_morph, classes: g.lex_to_class.clone() }
+        Self {
+            forma_para_id,
+            forma_para_morph,
+            classes: g.lex_to_class.clone(),
+            affixes: std::env::var("AMADEUS_SUBWORD").is_ok_and(|v| v == "1")
+                .then(AffixVocabulary::new),
+        }
     }
 
     /// Texto → tokens. OOV vira `<unk>` com classe estimada; a lista de
@@ -175,6 +186,28 @@ impl Lexico {
                     tokens.push(Token7::new(id, morph));
                 }
                 None => {
+                    // Fallback subpalavra (Fase 5, item 2): OOV que se
+                    // divide em prefixo+raiz+sufixo com todas as partes
+                    // conhecidas no GGUF vira k tokens (continuação = bit
+                    // 15 do morph), espelhando o `Compiler` no treino.
+                    if let Some(affixes) = &self.affixes {
+                        let (pref, split_root, suff) = affixes.split(&baixa);
+                        if pref.is_some() || suff.is_some() {
+                            let mut parts: Vec<String> = Vec::new();
+                            if let Some(p) = pref { parts.push(p); }
+                            parts.push(split_root);
+                            if let Some(s) = suff { parts.push(s); }
+                            if parts.iter().all(|p| self.forma_para_id.contains_key(p)) {
+                                for (i, part) in parts.iter().enumerate() {
+                                    let id = *self.forma_para_id.get(part).unwrap();
+                                    let mut morph = self.forma_para_morph.get(part).copied().unwrap_or(0);
+                                    if i > 0 { morph |= SUB_MORPH_CONT; }
+                                    tokens.push(Token7::new(id, morph));
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     // Fallback prefixal (Fase 5, item 2, mecânico): OOV cujo
                     // prefixo mais longo conhecido (≥3 chars) existe no
                     // léxico vira o token da raiz em vez de `<unk>`. Sem
@@ -206,7 +239,7 @@ impl Lexico {
     }
 
     fn decompilar(g: &TripleGrammar, tokens: &[Token7]) -> String {
-        let mut palavras = Vec::new();
+        let mut palavras: Vec<String> = Vec::new();
         let mut terminou = false;
         for t in tokens {
             if t.lex == 0 {
@@ -214,7 +247,7 @@ impl Lexico {
                 break;
             }
             if t.lex == LEX_UNK {
-                palavras.push("<unk>");
+                palavras.push("<unk>".to_string());
                 continue;
             }
             let forma = g
@@ -223,7 +256,13 @@ impl Lexico {
                 .filter(|f| !f.is_empty())
                 .map(String::as_str)
                 .unwrap_or("?");
-            palavras.push(forma);
+            // Continuação de sublema gruda na palavra anterior (Fase 5, item 2).
+            if t.is_continuation() {
+                if let Some(last) = palavras.last_mut() { last.push_str(forma); }
+                else { palavras.push(forma.to_string()); }
+            } else {
+                palavras.push(forma.to_string());
+            }
         }
         if palavras.is_empty() {
             return String::new();
