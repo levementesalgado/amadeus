@@ -18,7 +18,7 @@ use amadeus::amadeus_m::compiler::Compiler;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::hypercube::{HyperCube, DIM_ALL, DIM_NAMES};
 use amadeus::amadeus_m::syntax::assign_dependencies;
-use amadeus::amadeus_m::token7::Token7;
+use amadeus::amadeus_m::token7::{Token7, CLASS_PONTUACAO};
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -352,6 +352,30 @@ fn eval_amadeus_iv(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)], train_le
     (ppl, n)
 }
 
+/// PPL_IV por palavra reconstruída (Fase 6, item 2): mesma
+/// `prob_lex_fast_with_sum`, mas o denominador é nº de palavras (token
+/// não-continuação, não-pontuação), não nº de tokens. É a comparação
+/// justa entre tokenizações 1:1 e com subpalavra (k tokens).
+fn eval_amadeus_iv_words(hc: &mut HyperCube, held: &[(Vec<Token7>, Vec<u8>)], train_lex_set: &HashSet<u32>) -> (f64, usize) {
+    if std::env::var("AMADEUS_KN_CONT").is_ok_and(|v| v == "1") { hc.compute_continuation(); }
+    if std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1") { hc.compute_kn_discounts(); }
+    let sum_uni = hc.unigram_sum();
+    let mut ll = 0.0; let mut n_words = 0;
+    for (toks, depths) in held {
+        for i in 1..toks.len() {
+            let lex = toks[i].lex;
+            if !train_lex_set.contains(&lex) { continue; }
+            let p = hc.prob_lex_fast_with_sum(&toks[..i], &depths[..i], lex, sum_uni).max(1e-12);
+            ll += p.ln();
+            if !toks[i].is_continuation() && toks[i].morph_class() != CLASS_PONTUACAO {
+                n_words += 1;
+            }
+        }
+    }
+    let ppl = if n_words == 0 { f64::INFINITY } else { (-ll / n_words as f64).exp() };
+    (ppl, n_words)
+}
+
 /// PPL_IV estratificada por faixa de contagem do alvo no train
 /// (frequente ≥100, médio 10–99, raro 1–9; mesma prob_lex do eval IV).
 /// Serve para ver onde o lambda em held-out ajuda — não troca os pesos por
@@ -592,6 +616,7 @@ fn main() {
     let mut base = train_hypercube_precomputed(&train_ps, cfg.order, DIM_ALL);
     let (ppl_base, n_base, _) = eval_amadeus_precomputed(&mut base, &held_ps);
     let (ppl_base_iv, n_base_iv) = eval_amadeus_iv(&mut base, &held_ps, &train_lex_set);
+    let (ppl_base_iv_words, n_base_iv_words) = eval_amadeus_iv_words(&mut base, &held_ps, &train_lex_set);
     // PPL_word a partir de P(lex) e P(morph|lex)
     let (ppl_word_base, _, n_word) = {
         let sum_uni = base.unigram_sum();
@@ -611,8 +636,8 @@ fn main() {
     };
     let lam_sum: f32 = base.lambda.iter().sum();
     let has_subnormal = base.lambda.iter().any(|&l| l > 0.0 && l < 1e-6);
-    println!("AMADEUS base (todas dimensões): PPL_lex={:.2} (n={}) | PPL_lex_IV={:.2} (n={}) | PPL_palavra(IV)={:.2} (n={}) | {:.1}s",
-        ppl_base, n_base, ppl_base_iv, n_base_iv, ppl_word_base, n_word, t0.elapsed().as_secs_f64());
+    println!("AMADEUS base (todas dimensões): PPL_lex={:.2} (n={}) | PPL_lex_IV={:.2} (n={}) | PPL_palavra(IV)={:.2} (n={}) | PPL_palavra_reconstruida_IV={:.2} (n_palavras={}) | {:.1}s",
+        ppl_base, n_base, ppl_base_iv, n_base_iv, ppl_word_base, n_word, ppl_base_iv_words, n_base_iv_words, t0.elapsed().as_secs_f64());
     println!("  lambdas (ordem 1..{}): {:?}", cfg.order, base.lambda.iter().map(|l| format!("{:.4}", l)).collect::<Vec<_>>().join(" "));
     println!("  soma lambdas={:.6} | subnormal(<1e-6): {}", lam_sum, has_subnormal);
 
