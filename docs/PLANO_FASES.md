@@ -16,8 +16,8 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 re-treino v5 + resample + pesos por faixa + KN absoluto descartado +
 re-clean + bandas em produção + morfologia induzida (1.074 raízes) +
 `MIN_SUPPORT` 3→500 + pesos por visão (≈0) + continuação mínima
-(negativa, 606→614) CONCLUÍDOS. D (narrativa) sem corpus no disco.
-NÃO PARAR ATÉ TERMINAR.
+(negativa, 606→614) + narrativa v6 via Carolina `pub` (21 textos,
+`docs/NARRATIVA_CAROLINA.md`) CONCLUÍDOS. D ✅. NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
 
