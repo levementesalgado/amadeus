@@ -79,5 +79,22 @@ sublemas. Nenhum muda produção sem número held-out positivo.
 2. **PPL por palavra reconstruída** ✅ (`a87e139`): subpalavra por token
    IV 609 (≈ base 606), por **palavra reconstruída 2567 vs 1433 da base**
    — cada parte multiplica outro fator ≤1. Mantém opt-in até calibração.
-3. **Controle sem subpalavra** (mesma mistura v7, sem `AMADEUS_SUBWORD`)
-   em treino — isola o efeito do corpus. Resultado pendente.
+3. **Controle sem subpalavra** ✅ (mesma mistura v7, sem `AMADEUS_SUBWORD`)
+   → `training/wikipedia_v7c.gguf` (1,2 GB). Comparação (fumaça no `mede`,
+   `gerar --seed 7`):
+
+   | | v7 (subword) | v7c (controle) |
+   |---|---|---|
+   | `lex_forms` | 228.752 | 218.192 |
+   | prompt 6/6 | 6/6 | 6/6 |
+   | top-1000 em `lex_forms` | 696 | **836** |
+   | top-1000 em `lexicon.all` | 1000/1000 | 1000/1000 |
+   | GGUF | 1,3 GB | 1,2 GB |
+   | `.bin` | 15 MB | 16 MB |
+   | geração (`--seed 7`) | "…aptaspl bazhan girar um ldfing lsiantes" (partes coladas) | "…patetice disparado ¯ iniciação sanitarium…" |
+
+   **Leitura:** o subpalavra troca formas inteiras por partes — no
+   `lex_forms`, o controle tem mais palavras-razão (836 vs 696), e no
+   `lexicon.all` os dois cobrem 1000/1000 porque as partes contam como
+   cobertura. Qualidade visual da geração é do usuário (AGENTS.md);
+   mantido opt-in, default segue sem subpalavra.
