@@ -180,6 +180,12 @@ Fila de otimizações maiores (ordem de retorno/custo):
 4. **`wik`/`uni` Carolina** como wiki adicional (`carolina_load.py` já
    aceita a taxonomia).
 
+**Resolução (2026-11-08):** 1 ✅ (negativo, `docs/KN_MOD.md`); 2 ✅ (k
+tokens, opt-in `AMADEUS_SUBWORD=1`, opacas 94,6%→85,1%); 3 ✅ (temp por
+faixa; `explore` segue global — ver `docs/FASE5_OTIMIZACOES.md`); 4
+`uni` ✅ (13.456 textos, 82 MB); `wik` ✅ streaming por reservatório
+(`--taxonomy wik`), download em curso. Fase 5 fechada no mecânico.
+
 **Notas (2026-11-07, início da Fase 5):** Cada escalar fecha com: código
 + teste + número held-out + doc. Produção (`wikipedia_narr.gguf`) só muda
 quando o ganho no clone da Fase 0 for positivo.

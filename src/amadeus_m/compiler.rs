@@ -13,6 +13,7 @@ use crate::amadeus_m::token7::{
     CLASS_PREPOSICAO, CLASS_PONTUACAO, CLASS_OUTRO,
     SUBTYPE_PRONOME, SUBTYPE_NUMERAL, SUBTYPE_ADVERBIO, SUBTYPE_CONJUNCAO,
     SUBTYPE_INTERJEICAO, SUBTYPE_CRASE, SUBTYPE_CLITICO,
+    SUB_MORPH_CONT,
     SYN_ROOT, SYN_SUJEITO,
 };
 
@@ -564,6 +565,11 @@ pub struct Compiler {
     lemma: HashMap<u32, String>,
     /// id → terminação do infinitivo para verbos cuja raiz não a tem.
     verb_inf_ending: HashMap<u32, String>,
+    /// Fallback subpalavra (Fase 5, item 2): palavra opaca com
+    /// decomposição prefixo+raiz+sufixo vira *k* tokens (continuação =
+    /// bit 15 do `morph`, `token7::SUB_MORPH_CONT`), em vez de uma raiz
+    /// opaca única. Opt-in via `AMADEUS_SUBWORD=1`.
+    pub subword_fallback: bool,
     base_path: String,
 }
 
@@ -580,6 +586,7 @@ impl Compiler {
             forms: HashMap::new(),
             lemma: HashMap::new(),
             verb_inf_ending: HashMap::new(),
+            subword_fallback: std::env::var("AMADEUS_SUBWORD").is_ok_and(|v| v == "1"),
             phonetic_cache: HashMap::new(),
             semantic_cache: HashMap::new(),
             base_path: base,
@@ -883,6 +890,40 @@ impl Compiler {
                 continue;
             }
 
+            // Fallback subpalavra (Fase 5, item 2): palavra opaca cuja
+            // decomposição tem prefixo ou sufixo vira k tokens (um por
+            // parte). Opt-in AMADEUS_SUBWORD=1; cada parte vira sua
+            // própria raiz registrada, então o cubo aprende contextos de
+            // sublemas frequentes em vez de hapax opacos.
+            if self.subword_fallback && self.classify_root(&lower) == RootSource::Opaque {
+                let (pref, split_root, suff) = self.affixes.split(&lower);
+                if pref.is_some() || suff.is_some() {
+                    let class = guess_class(&lower);
+                    let inf_ending = inf_ending_of(&lower, &split_root, class);
+                    let mut parts: Vec<String> = Vec::new();
+                    if let Some(p) = pref { parts.push(p); }
+                    parts.push(split_root);
+                    if let Some(s) = suff { parts.push(s); }
+                    for (i, part) in parts.iter().enumerate() {
+                        let (pid, pstyle) = self.register_root(part, class, inf_ending.as_deref());
+                        let pbase = self.lexicon.get(part).map(|v| v.1)
+                            .unwrap_or_else(|| morph_from_class(class, 0, 0, 0, 0));
+                        let mut pmorph = derive_morph(part, class, pbase);
+                        if i > 0 { pmorph |= SUB_MORPH_CONT; }
+                        let pstyle_fig = pstyle | figura_lexical(part);
+                        self.register_form(part.clone(), pid, pmorph, class, pstyle_fig);
+                        let g = self.graph_for(pid, part);
+                        let mut t = Token7::new(pid, pmorph).with_graph(g).with_style(pstyle_fig);
+                        t.orth = orth;
+                        t.phonetic = *self.phonetic_cache.entry(part.clone()).or_insert_with(|| fonetica_u8(part));
+                        t.semantic = *self.semantic_cache.entry(part.clone()).or_insert_with(|| semantica_u16(part));
+                        tokens.push(t);
+                        word_list.push(if i == 0 { lower.clone() } else { String::new() });
+                    }
+                    continue;
+                }
+            }
+
             // Palavra nova: decompõe em prefixo + raiz + sufixo. Só aceita a
             // decomposição se a raiz for conhecida (inventário ou variante);
             // caso contrário, registra a palavra inteira como raiz opaca.
@@ -969,7 +1010,8 @@ impl Compiler {
                     out.push_str(&self.surface(t.lex, t.morph));
                 }
             } else {
-                if !out.is_empty() && !out.ends_with(' ') { out.push(' '); }
+                // Continuação de sublema gruda na palavra anterior, sem espaço.
+                if !t.is_continuation() && !out.is_empty() && !out.ends_with(' ') { out.push(' '); }
                 out.push_str(&apply_orth(&self.surface(t.lex, t.morph), t.orth));
             }
         }
@@ -1282,3 +1324,32 @@ pub const POS_CONJUNCAO: u8 = CLASS_OUTRO;
 pub const POS_PONTUACAO: u8 = CLASS_PONTUACAO;
 pub const SYN_NUC: u8 = SYN_ROOT;
 pub const SYN_S: u8 = SYN_SUJEITO;
+
+#[cfg(test)]
+mod subword_tests {
+    use super::*;
+
+    /// Palavra opaca decomponível (prefixo/sufixo conhecidos) com
+    /// `AMADEUS_SUBWORD=1` vira k>1 tokens, com continuação colada no
+    /// decompile; sem a flag, vira um único token opaco.
+    #[test]
+    fn opaca_decomponivel_vira_k_tokens_e_regruda() {
+        // "internacionalização" = "inter" + "nacional" + "ização"-ish:
+        // prefixo conhecido e sufixo conhecido, raiz opaca.
+        let texto = "a internacionalização é grande";
+        let mut c = Compiler::new("underworld");
+        c.subword_fallback = true;
+        let toks = c.compile(texto);
+        let n_maioria = toks.len();
+        let n_cont = toks.iter().filter(|t| t.is_continuation()).count();
+        assert!(n_cont >= 1, "sem continuação: {:?}", toks.iter().map(|t| t.lex).collect::<Vec<_>>());
+        let out = c.decompile(&toks);
+        assert!(out.contains("internacionalização"), "não regrudou: {out}");
+
+        let mut c2 = Compiler::new("underworld");
+        c2.subword_fallback = false;
+        let toks2 = c2.compile(texto);
+        assert!(toks2.len() < n_maioria, "fallback desligado não reduz tokens");
+        assert!(toks2.iter().all(|t| !t.is_continuation()));
+    }
+}

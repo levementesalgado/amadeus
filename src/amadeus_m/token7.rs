@@ -28,6 +28,11 @@ impl Token7 {
     pub fn morph_detail(&self) -> u16 { self.morph & !0x07 }
     pub fn morph_subtype(&self) -> u8 { ((self.morph >> 11) & 0x0F) as u8 }
 
+    /// Bit 15 do `morph` (livre: bits 0–10 + subtipo 11–14 ocupados):
+    /// token de continuação de palavra dividida em sublemas
+    /// (Fase 5, item 2, `AMADEUS_SUBWORD=1`).
+    pub fn is_continuation(&self) -> bool { self.morph & SUB_MORPH_CONT != 0 }
+
     pub fn with_syn(self, off: i16, func: u8) -> Self {
         Self { syn_off: off, syn_func: func, ..self }
     }
@@ -113,6 +118,9 @@ pub const SUBTYPE_INTERJEICAO: u8 = 5;
 pub const SUBTYPE_CRASE: u8       = 6;
 pub const SUBTYPE_CLITICO: u8     = 7;
 
+/// Bit 15 do `morph`: continuação de sublema (ver `Token7::is_continuation`).
+pub const SUB_MORPH_CONT: u16 = 0x8000;
+
 pub const SYN_ROOT: u8    = 4;
 pub const SYN_SUJEITO: u8 = 0;
 pub const SYN_OD: u8      = 1;
@@ -167,7 +175,8 @@ pub fn decompile_tokens(tokens: &[Token7], lexicon: &HashMap<String, (u32, u16, 
                 out.push_str(ch);
             }
         } else {
-            if !out.is_empty() && !out.ends_with(' ') { out.push(' '); }
+            // Continuação de sublema gruda na palavra anterior, sem espaço.
+            if !t.is_continuation() && !out.is_empty() && !out.ends_with(' ') { out.push(' '); }
             if let Some((form, _)) = lexicon.iter().find(|(_, val)| val.0 == t.lex) {
                 out.push_str(form);
             } else {
