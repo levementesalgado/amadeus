@@ -56,6 +56,8 @@ struct Cfg {
     /// Segue gerando além do fim de frase (lex 0) até `n` tokens novos,
     /// concatenando sentenças. Sem isso a geração para no primeiro ponto.
     continuar: bool,
+    /// Amostragem nucleus (Fase 7). 0 = desligada.
+    top_p: f32,
     prompt: String,
 }
 
@@ -80,7 +82,7 @@ fn uso() -> ! {
          \n\
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
          \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
-         \x20      --continuar  --verboso"
+         \x20      --continuar  --top-p P  --verboso"
     );
     std::process::exit(2);
 }
@@ -99,6 +101,7 @@ fn parse_args() -> Cfg {
         dois_fases: false,
         verboso: false,
         continuar: false,
+        top_p: 0.0,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -122,6 +125,7 @@ fn parse_args() -> Cfg {
             "--comparar" => cfg.comparar = true,
             "--dois-fases" => cfg.dois_fases = true,
             "--continuar" => cfg.continuar = true,
+            "--top-p" => cfg.top_p = val("--top-p").parse().unwrap_or(0.0),
             "--verboso" => cfg.verboso = true,
             "-h" | "--help" => uso(),
             outra if outra.starts_with("--") => {
@@ -277,39 +281,43 @@ impl Lexico {
 
     fn decompilar(g: &TripleGrammar, tokens: &[Token7]) -> String {
         let mut palavras: Vec<String> = Vec::new();
-        let mut terminou = false;
+        // Fim de sentença interno (lex 0) vira ponto e a próxima palavra
+        // começa outra frase (Fase 7: `--continuar` encadeia sentenças;
+        // antes o primeiro 0 truncava a saída). `fim_frase` guarda o
+        // índice absoluto da palavra que termina a frase.
+        let mut fim_frase: Vec<usize> = Vec::new();
         for t in tokens {
             if t.lex == 0 {
-                terminou = true;
-                break;
-            }
-            if t.lex == LEX_UNK {
-                palavras.push("<unk>".to_string());
+                if !palavras.is_empty() {
+                    let idx = palavras.len() - 1;
+                    if fim_frase.last() != Some(&idx) {
+                        fim_frase.push(idx);
+                    }
+                }
                 continue;
             }
-            let forma = g
-                .lex_forms
-                .get(t.lex as usize)
-                .filter(|f| !f.is_empty())
-                .map(String::as_str)
-                .unwrap_or("?");
+            let forma = if t.lex == LEX_UNK {
+                "<unk>"
+            } else {
+                g.lex_forms
+                    .get(t.lex as usize)
+                    .filter(|f| !f.is_empty())
+                    .map(String::as_str)
+                    .unwrap_or("?")
+            };
             // Continuação de sublema gruda na palavra anterior (Fase 5,
             // item 2). Fase 7: só cola se a concatenação existir como
             // forma no GGUF (`form_to_id`); senão separa — evita
             // "sem lastro" tipo "interceptariamtreat".
-            if t.is_continuation() {
-                let colado = match palavras.last() {
-                    Some(prev) => {
-                        let cand = format!("{prev}{forma}");
-                        let ok = g.form_to_id.contains_key(&cand)
-                            || g.form_to_id.contains_key(&cand.to_lowercase());
-                        if ok { Some(cand) } else { None }
-                    }
-                    None => None,
-                };
-                match (colado, palavras.last_mut()) {
-                    (Some(c), Some(last)) => *last = c,
-                    _ => palavras.push(forma.to_string()),
+            if t.is_continuation() && !palavras.is_empty() {
+                let prev = palavras.last().unwrap();
+                let cand = format!("{prev}{forma}");
+                let ok = g.form_to_id.contains_key(&cand)
+                    || g.form_to_id.contains_key(&cand.to_lowercase());
+                if ok {
+                    *palavras.last_mut().unwrap() = cand;
+                } else {
+                    palavras.push(forma.to_string());
                 }
             } else {
                 palavras.push(forma.to_string());
@@ -318,8 +326,23 @@ impl Lexico {
         if palavras.is_empty() {
             return String::new();
         }
-        let mut out = capitalizar(&palavras.join(" "));
-        if terminou {
+        let mut out = String::new();
+        for (i, p) in palavras.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            // Primeira palavra de cada frase é capitalizada.
+            if i == 0 || fim_frase.contains(&(i - 1)) {
+                out.push_str(&capitalizar(p));
+            } else {
+                out.push_str(p);
+            }
+            if fim_frase.contains(&i) {
+                out.push('.');
+            }
+        }
+        // A geração termina com `lex 0` depois do último token: fecha a frase.
+        if !out.ends_with('.') {
             out.push('.');
         }
         out
@@ -343,6 +366,7 @@ fn main() {
     if let Some(e) = cfg.explore {
         g.exploration_rate = e;
     }
+    g.hier.clause.top_p = cfg.top_p;
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
 
@@ -448,13 +472,25 @@ fn main() {
         if cfg.continuar {
             if let Some(mut out) = saida.take() {
                 let mut voltas = 0;
-                while out.len().saturating_sub(seed.len()) < cfg.n && voltas < 8 {
+                while out.len().saturating_sub(seed.len()) < cfg.n && voltas < 12 {
                     let falta = cfg.n - out.len().saturating_sub(seed.len());
                     let antes = out.len();
                     out = gerar_bloco(&mut g, modo, &out, falta);
                     voltas += 1;
                     if out.len() <= antes {
-                        break;
+                        // O sampler de parágrafo devolveu 0 (fim de texto):
+                        // sem um token de fronteira a próxima chamada
+                        // repetiria o mesmo 0. Injeta o ponto e segue.
+                        out.push(Token7::new(
+                            0,
+                            morph_from_class(
+                                amadeus::amadeus_m::token7::CLASS_PONTUACAO,
+                                0,
+                                0,
+                                0,
+                                0,
+                            ),
+                        ));
                     }
                 }
                 saida = Some(out);

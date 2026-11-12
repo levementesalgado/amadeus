@@ -8,7 +8,10 @@ complexidade mas parece **sem lastro**; a vantagem é a **densidade**
 
 `gerar` parava no primeiro `lex == 0` (ponto). Prompts como "o Brasil é
 um país grande" rendiam < 10 palavras. Agora `--continuar` retoma com o
-histórico atual até completar `n` tokens novos (até 8 voltas).
+histórico atual até completar `n` tokens novos (até 12 voltas; se o
+sampler devolve 0 sem avançar, injeta um ponto e segue). O `decompilar`
+respeita pontos internos: cada frase é capitalizada e termina em `.`,
+em vez de truncar na primeira.
 
 ## 2. Métrica de densidade e lastro (feito)
 
@@ -53,7 +56,8 @@ não removia os IDs do corpo: **3000 em `wik`, 13456 em `uni`** — um por
 arquivo, virando "palavra" de alta frequência (apareceu na geração:
 `wik000819363fi`). Correção: não escreve cabeçalho quando o título é ID
 e `limpar` remove `(WIK|UNI|PUB|SOC|DAT|LEG|JUD)\d{6,}[a-z]*`.
-Corpora regenerados (wik em curso). Retreino v8 pendente.
+Corpora regenerados (0 IDs em `wik` e `uni`) e **v8 retreinado**
+(`training/wikipedia_v8.gguf`, 1,2 GB, subword, spills `v8`).
 
 Resíduo medido no corpus de treino (2026-11-11, depois da limpeza dos
 IDs): `wikitable` 36 ocorrências, `style=` 14, `imagem=` 14, `class=` 8,
@@ -61,3 +65,50 @@ IDs): `wikitable` 36 ocorrências, `style=` 14, `imagem=` 14, `class=` 8,
 narrativa. É 0,0001% do corpus: não justifica regenerar. O `limpar` de
 `tools/resample_dump.py` e `tools/carolina_load.py` ganhou aspas simples
 e linhas de tabela (`{|`, `|}`, `|chave=`) para as próximas gerações.
+
+### v8 verificado
+
+- Bandas 9/9, prompt dourado 6/6 (`lex_forms` e `lexicon.all`),
+  `lex_forms` 225.691, top-1000 696/1000 em `lex_forms` e 1000/1000 em
+  `lexicon.all`.
+- PPL no clone da Fase 0 (`--max-train-tokens 300000`): `PPL_lex`
+  4963,52; `PPL_lex_IV` 608,54; `PPL_palavra(IV)` 1375,49;
+  `PPL_palavra_reconstruida_IV` 2566,63 — mesmo patamar do v7.
+- Geração não emite mais IDs (`wik000…`): era o vazamento, não a
+  amostragem.
+
+## 5. `--top-p` (nucleus, opt-in)
+
+Knob de geração (`g.hier.clause.top_p`, default `0.0` = desligado);
+corta a cauda de candidatos improváveis antes de amostrar. Não afeta PPL
+nem o treino. Medido no v8 (seed 7, `--continuar --n 60`, 3 reps):
+
+| top-p | densidade (tok/palavra) | freq | med | rara | cnt médio |
+|------:|--------------------------|-----:|----:|-----:|----------:|
+| 0 (off) | 1,07–1,11 | 8–9 | 6–15 | 33–40 | 2.210–8.193 |
+| 0,9 | 1,05–1,09 | 4–13 | 6–19 | 32–38 | 653–15.349 |
+| 0,7 | 1,02–1,05 | 4–11 | 12–14 | 36–39 | 3.961–6.266 |
+
+Efeito: **reduz a densidade** (menos tokens de continuação por palavra,
+ou seja, palavras mais "inteiras"), mas **não reduz a fração de palavras
+raras**. Continua determinístico por seed (`--top-p 0.9` verificado).
+
+## 6. Onde está o "sem lastro" (diagnóstico)
+
+`fora` é sempre 0 — todas as palavras geradas existem no unigram. O que
+o usuário chama de "sem lastro" é a **cauda rara** (contagem < 10):
+~60–70% das palavras geradas. O top-p não move esse número, então a
+origem não é só a cauda de amostragem. As saídas trazem
+estrangeirismos/topônimos/termos de tabela que o próprio corpus contém
+(`usmc`, `watz`, `oligochaeta`, `zonghengj`): o modelo aprendeu a
+distribuição do corpus, que é uma Wikipédia com nomes próprios e
+resíduos. Atacar isso é **mexer no corpus** (filtro por document
+frequency), não no sampler.
+
+## 7. Próximo passo proposto (mecânico)
+
+Filtro de **document frequency** no corpus: manter token só se aparece
+em ≥ N artigos (ex.: N = 3 ou 5). Nomes próprios de um único artigo e
+resíduos caem; vocabulário comum fica. Retreinar v9 e medir `rara` e
+`cnt médio` antes→depois com o mesmo prompt/seeds. É a alavanca objetiva
+para o "sem lastro" — o top-p já mostrou que sampler sozinho não resolve.
