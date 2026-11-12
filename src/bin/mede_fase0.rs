@@ -453,6 +453,26 @@ fn main() {
     println!("train: {} artigos | heldout: {} artigos (por artigo, sem vazamento de frase)",
         train_arts.len(), held_arts.len());
 
+    // Fase 7: mesmo filtro de document frequency do treino (`AMADEUS_MIN_DF`),
+    // só nos artigos de treino. O held-out fica com o texto original — é
+    // exatamente a comparação "v9 vs v8" no clone controlado da Fase 0.
+    let min_df = amadeus::amadeus_m::document_freq::min_df_do_ambiente();
+    if min_df > 1 {
+        use amadeus::amadeus_m::document_freq::{contar_df, filtrar_df};
+        let df = contar_df(train_arts.iter().map(|(_, t)| t.as_str()));
+        let tipos = df.values().filter(|&&c| c < min_df).count();
+        let mut ocorr = 0usize;
+        for (_, t) in train_arts.iter_mut() {
+            let (novo, n) = filtrar_df(t, &df, min_df);
+            *t = novo;
+            ocorr += n;
+        }
+        println!(
+            "  filtro df≥{min_df}: {tipos} de {} tipos removidos, {ocorr} ocorrências",
+            df.len()
+        );
+    }
+
     // Sentenças
     // sentences_of por artigo; achatar mantendo ordem
     let train_sent_strs: Vec<String> = train_arts.iter().flat_map(|(_, t)| sentences_of(t).into_iter().map(|s| s.to_string())).collect();

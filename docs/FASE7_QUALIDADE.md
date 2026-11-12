@@ -136,5 +136,44 @@ tipos, 6,24M tokens):
 | df < 10 | 86,8% | 9,09% |
 
 Escolha: **df ≥ 3** — remove a maior parte do vocabulário de cauda
-pagando 4,3% dos tokens. v9 em treino (`training/wikipedia_v9.gguf`);
-resultado e comparação de lastro entram abaixo quando fechar.
+pagando 4,3% dos tokens.
+
+### 7.2 Resultado v9 (held-out e geração)
+
+PPL no clone controlado da Fase 0 (`mede_fase0`, 300k tokens; o held-out
+é o mesmo e **não** é filtrado — só o treino):
+
+| métrica | v8 (sem filtro) | v9 (df≥3) | Δ |
+|---|---:|---:|---:|
+| `PPL_lex` | 4963,52 | 4805,51 | −3,2% |
+| `PPL_lex_IV` | 608,54 | 576,07 | −5,3% |
+| `PPL_palavra(IV)` | 1375,49 | 1270,67 | −7,6% |
+| `PPL_palavra_reconstruida_IV` | 2566,63 | 2411,76 | −6,0% |
+
+`n` muda um pouco (364.270 → 364.682 tokens) porque o vocabulário de
+treino define a tokenização do held-out; a comparação é no mesmo split.
+**Ganho held-out positivo**, então o filtro é adotado no treino (opt-in
+`AMADEUS_MIN_DF`, default desligado para reprodutibilidade dos GGUFs
+antigos).
+
+Geração (`--continuar --n 60 --reps 5 --seed 7`, subword):
+
+| | densidade | freq | med | rara | cnt médio |
+|---|---|---:|---:|---:|---:|
+| v8 | 1,07–1,13 | 6–9 | 6–15 | **32–40** (~36) | 1.228–8.193 |
+| v9 | 1,00–1,11 | 7–12 | **20–26** | **20–30** (~24) | 302–12.214 |
+
+A cauda rara caiu de ~64% para ~43% das palavras geradas, e a faixa
+média subiu — é o "lastro" aparecendo. A densidade ficou no mesmo
+patamar. Determinismo por seed confirmado no v9; `cargo test --release
+--lib` 16/16.
+
+Fumaça v9: prompt 6/6; top-1000 700/1000 em `lex_forms` e 996/1000 em
+`lexicon.all` (4 formas removidas pelo DF: `murayama`, `avalanchas`,
+`blons`, `chincha`).
+
+**O que ainda não foi atacado:** a geração continua emitindo números e
+códigos (`0-8386-7796-7`, `q89011555`, `13h20min`, anos) — não entram na
+métrica de lastro (não são alfabéticos), mas visualmente pesam. Candidato
+mecânico: filtrar tokens dominados por dígitos/`q\d+`/ISBN no corpus e
+medir de novo.
