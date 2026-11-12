@@ -2,7 +2,7 @@ use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use amadeus::amadeus_m::compiler::Compiler;
 use amadeus::amadeus_m::token7::Token7;
 use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -150,6 +150,61 @@ fn is_english_sentence(text: &str) -> bool {
 /// determinística e morfologia em bitfield. Os binários de treino usam
 /// `Compiler::new("underworld")` — não existe mais um compilador local.
 
+/// Fase 7: filtro de document frequency. Retorna os spans (byte) das
+/// sequências de caracteres alfabéticos — a "palavra" que o DF conta é a
+/// mesma unidade que o Morfessor segmenta depois. Números, hífens e
+/// pontuação ficam fora dos spans e são preservados.
+fn palavras_alfabeticas(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut ini: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        if c.is_alphabetic() {
+            if ini.is_none() { ini = Some(i); }
+        } else if let Some(a) = ini.take() {
+            out.push((a, i));
+        }
+    }
+    if let Some(a) = ini { out.push((a, text.len())); }
+    out
+}
+
+/// Document frequency: em quantos documentos cada palavra (minúscula)
+/// aparece. Cada artigo/romance é um documento.
+fn contar_df<'a>(docs: impl IntoIterator<Item = &'a str>) -> HashMap<String, u32> {
+    let mut df: HashMap<String, u32> = HashMap::new();
+    for doc in docs {
+        // Um documento conta 1 por palavra, mesmo que ela se repita.
+        let mut vistos: HashSet<String> = HashSet::new();
+        for (a, b) in palavras_alfabeticas(doc) {
+            vistos.insert(doc[a..b].to_lowercase());
+        }
+        for w in vistos {
+            *df.entry(w).or_insert(0) += 1;
+        }
+    }
+    df
+}
+
+/// Remove palavras com `df < min_df`, trocando-as por espaço. Devolve o
+/// texto e quantas ocorrências foram removidas (para o log).
+fn filtrar_df(text: &str, df: &HashMap<String, u32>, min_df: u32) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut removidas = 0usize;
+    let mut ultimo = 0usize;
+    for (a, b) in palavras_alfabeticas(text) {
+        let df_palavra = df.get(&text[a..b].to_lowercase()).copied().unwrap_or(0);
+        if df_palavra < min_df {
+            out.push_str(&text[ultimo..a]);
+            out.push(' ');
+            ultimo = b;
+            removidas += 1;
+        }
+    }
+    out.push_str(&text[ultimo..]);
+    (out, removidas)
+}
+
+
 /// Lê um inteiro de uma flag no formato `--nome N` ou `--nome=N`.
 /// Retorna `None` se a flag não existir.
 fn arg_usize(nome: &str) -> Option<usize> {
@@ -280,6 +335,34 @@ fn main() {
     }
     let file_count = train_arts.len() + narr_texts.len() + held_arts.len();
     println!("  artigos wiki: {} treino + {} held-out (frac {})", train_arts.len(), held_arts.len(), holdout_frac);
+
+    // Fase 7: filtro de document frequency (opt-in, `AMADEUS_MIN_DF`).
+    // Palavras que aparecem em poucos artigos (nomes próprios de uma
+    // página, estrangeirismos, resíduos) são a origem do "sem lastro" na
+    // geração: dominam os tipos do unigram mas quase não pesam no corpus.
+    // Conta só nos documentos de treino (narrativa incluída); held-out
+    // fica intocado.
+    let min_df: u32 = std::env::var("AMADEUS_MIN_DF")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if min_df > 1 {
+        let df = contar_df(
+            train_arts.iter().chain(narr_texts.iter()).map(String::as_str),
+        );
+        let tipos_removidos = df.values().filter(|&&c| c < min_df).count();
+        let mut ocorrencias = 0usize;
+        for t in train_arts.iter_mut().chain(narr_texts.iter_mut()) {
+            let (novo, n) = filtrar_df(t, &df, min_df);
+            *t = novo;
+            ocorrencias += n;
+        }
+        println!(
+            "  filtro df≥{min_df}: {tipos_removidos} de {} tipos removidos, {ocorrencias} ocorrências",
+            df.len()
+        );
+    }
+
     let mut all_text = String::new();
     for t in &train_arts { all_text.push_str(t); all_text.push('\n'); }
     for t in &narr_texts { all_text.push_str(t); all_text.push('\n'); }
@@ -825,4 +908,37 @@ fn main() {
     println!("═══════════════════════════════════════════════════════════");
     println!("  TREINAMENTO MISTO COMPLETO");
     println!("═══════════════════════════════════════════════════════════");
+}
+
+#[cfg(test)]
+mod df_tests {
+    use super::*;
+
+    #[test]
+    fn df_conta_uma_vez_por_documento() {
+        let docs = ["casa casa rua", "casa mar", "rua"];
+        let df = contar_df(docs);
+        assert_eq!(df["casa"], 2, "repetição no mesmo documento não conta");
+        assert_eq!(df["rua"], 2);
+        assert_eq!(df["mar"], 1);
+    }
+
+    #[test]
+    fn filtro_remove_so_abaixo_do_limiar_e_preserva_o_resto() {
+        let docs = ["casa rua rara", "casa rua", "casa outra"];
+        let df = contar_df(docs);
+        let (saida, n) = filtrar_df("Casa, rara! RUA 42 rara.", &df, 2);
+        assert_eq!(n, 2, "duas ocorrências de 'rara' (df=1)");
+        assert!(saida.contains("Casa"), "caixa original preservada");
+        assert!(saida.contains("RUA"));
+        assert!(saida.contains("42"), "números preservados");
+        assert!(!saida.to_lowercase().contains("rara"));
+    }
+
+    #[test]
+    fn spans_alfabeticos_ignoram_pontuacao_e_numeros() {
+        let t = "pós-tumoral 2010 x";
+        let palavras: Vec<&str> = palavras_alfabeticas(t).iter().map(|&(a, b)| &t[a..b]).collect();
+        assert_eq!(palavras, vec!["pós", "tumoral", "x"]);
+    }
 }
