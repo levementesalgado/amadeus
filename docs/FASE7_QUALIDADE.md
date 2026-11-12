@@ -177,3 +177,30 @@ códigos (`0-8386-7796-7`, `q89011555`, `13h20min`, anos) — não entram na
 métrica de lastro (não são alfabéticos), mas visualmente pesam. Candidato
 mecânico: filtrar tokens dominados por dígitos/`q\d+`/ISBN no corpus e
 medir de novo.
+
+## 8. `--dois-fases` como default? Comparação feita — manter opt-in
+
+5 prompts, v9, seed 7, `--continuar --n 30`, mesmo pipeline. O fatorado
+só é alcançável com `--sem-snn` (o modo SNN tem precedência no `gerar`).
+Resultado: **os dois modos sem SNN degeneram** em repetição e markup,
+quase independente do prompt:
+
+```
+3 aa seu 00 pronome extra } foram nestoriano de com declarou de posey
+pequena = cuba da dos de cabrera tinha os é sur diretor das.
+```
+
+O mesmo trecho aparece em prompts diferentes — atrator da cascata sem a
+amostragem coesa do SNN. Com o default (SNN), a saída é variada e
+coerente. Portanto o IV 409 vs 606 **não se traduz em geração
+utilizável**; não ligar `--dois-fases` como default. Só faria sentido
+com um modo SNN+fatorado e limpeza de markup — experimento maior, não
+mecânico.
+
+## 9. Estado da Fase 7
+
+Feito e medido: `--continuar`, densidade/lastro, reprodutibilidade por
+seed, IDs Carolina, v8 limpo, `--top-p`, filtro DF + v9 (PPL IV −5,3%,
+cauda rara ~64% → ~43%). Próximos candidatos mecânicos: filtrar
+números/códigos do corpus; limpar markup residual (`{`, `}`, `|`, `=`).
+A decisão de adotar o v9 como produção é do usuário (julgamento visual).
