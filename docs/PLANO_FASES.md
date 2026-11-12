@@ -206,8 +206,10 @@ melhorar a qualidade. Fila:
 2. **Curto-circuito do "sem lastro"** — `--top-p` (nucleus) feito e
    medido: reduz densidade mas não a cauda rara (ver
    `docs/FASE7_QUALIDADE.md` §5). Métrica objetiva (densidade + faixas
-   de contagem unigram) já está no `gerar`. Próximo: filtro de document
-   frequency no corpus + v9.
+   de contagem unigram) já está no `gerar`. **Filtro de document
+   frequency feito** (`AMADEUS_MIN_DF=3`, v9): PPL IV −5,3% e cauda
+   rara na geração de ~64% → ~43% (§7). Próximo candidato: filtrar
+   números/códigos (`q\d+`, ISBN, horas) que ainda aparecem na saída.
 3. **Mistura narrativa no v7** — checar coesão com a narrativa pub na
    geração. Ainda não avaliado (é julgamento do usuário).
 
