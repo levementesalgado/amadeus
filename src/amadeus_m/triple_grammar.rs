@@ -559,9 +559,14 @@ impl TripleGrammar {
                 .or(self.lexicon_cls_syn.get(&key_cs))
                 .or(self.lexicon_class.get(&cls))
                 .map(|m| {
-                    let total: f32 = m.values().sum();
+                    // Ordem estável (id crescente): `HashMap::values().sum()`
+                    // e a varredura cumulativa abaixo dependiam da ordem de
+                    // iteração, que muda entre processos (hasher aleatório).
+                    let mut items: Vec<(u32, f32)> = m.iter().map(|(&id, &c)| (id, c)).collect();
+                    items.sort_unstable_by_key(|&(id, _)| id);
+                    let total: f32 = items.iter().map(|(_, c)| *c).sum();
                     if total > 0.0 {
-                        m.iter().map(|(&id, &count)| (id, count / total)).collect()
+                        items.into_iter().map(|(id, c)| (id, c / total)).collect()
                     } else {
                         Vec::new()
                     }
@@ -1147,8 +1152,12 @@ impl TripleGrammar {
     fn sample_t2_dist(rng: &mut fastrand::Rng, candidates: &HashMap<(u16, u16), f32>, total: f32, temp: f32, explore: f32) -> Option<(u16, u16)> {
         if total < 1.0 { return None; }
         if rng.f32() < explore {
-            let filtered: Vec<(u16, u16)> = candidates.keys().copied().collect();
-            return Some(if filtered.is_empty() { return None; } else { filtered[rng.usize(0..filtered.len())] });
+            // Ordem estável: a iteração do HashMap muda entre processos
+            // (hasher com seed aleatória) e quebrava `--seed`.
+            let mut filtered: Vec<(u16, u16)> = candidates.keys().copied().collect();
+            if filtered.is_empty() { return None; }
+            filtered.sort_unstable();
+            return Some(filtered[rng.usize(0..filtered.len())]);
         }
         let mut sum = 0.0f64;
         let mut probs: Vec<((u16, u16), f64)> = Vec::new();
@@ -1157,6 +1166,7 @@ impl TripleGrammar {
             if w > 0.0 { sum += w; probs.push((v, w)); }
         }
         if sum <= 0.0 { return None; }
+        probs.sort_unstable_by_key(|&(v, _)| v);
         let mut r = rng.f64() * sum;
         for &(v, w) in &probs { r -= w; if r <= 0.0 { return Some(v); } }
         probs.last().map(|x| x.0)
@@ -1203,8 +1213,11 @@ impl TripleGrammar {
     fn sample_lex_map(rng: &mut fastrand::Rng, candidates: &HashMap<u32, f32>, total: f32, temp: f32, explore: f32) -> Option<u32> {
         if total < 1.0 { return None; }
         if rng.f32() < explore {
-            let filtered: Vec<u32> = candidates.keys().copied().collect();
+            // Ordena antes de sortear: a ordem de iteração do HashMap é
+            // layout-dependente e quebrava a reprodutibilidade por seed.
+            let mut filtered: Vec<u32> = candidates.keys().copied().collect();
             if filtered.is_empty() { return None; }
+            filtered.sort_unstable();
             return Some(filtered[rng.usize(0..filtered.len())]);
         }
         let mut sum = 0.0f64;
@@ -1214,6 +1227,8 @@ impl TripleGrammar {
             if w > 0.0 { sum += w; probs.push((id, w)); }
         }
         if sum <= 0.0 { return None; }
+        // Mesma razão: varredura cumulativa exige ordem estável.
+        probs.sort_unstable_by_key(|&(id, _)| id);
         let mut r = rng.f64() * sum;
         for &(id, w) in &probs { r -= w; if r <= 0.0 { return Some(id); } }
         probs.last().map(|x| x.0)
@@ -2545,6 +2560,39 @@ impl TripleGrammar {
             let v = f32::from_le_bytes(chunk[8..12].try_into().unwrap());
             *map.entry(c).or_default().entry(id).or_insert(0.0) += v;
             *totals.entry(c).or_insert(0.0) += v;
+        }
+    }
+}
+
+#[cfg(test)]
+mod reproducibilidade_tests {
+    use super::*;
+
+    /// `sample_t2_dist` (e `sample_lex_map`) varriam o HashMap na ordem de
+    /// iteração: com hasher aleatório por processo, o mesmo `--seed` dava
+    /// saídas diferentes. Inserir as mesmas entradas em ordens distintas
+    /// não pode mudar a amostra.
+    #[test]
+    fn amostra_independe_da_ordem_do_hashmap() {
+        let pares: [((u16, u16), f32); 5] = [
+            ((1, 2), 3.0), ((1, 3), 1.0), ((2, 2), 5.0), ((3, 1), 2.0), ((9, 9), 7.0),
+        ];
+        let mut a: HashMap<(u16, u16), f32> = HashMap::new();
+        let mut b: HashMap<(u16, u16), f32> = HashMap::new();
+        for &(k, v) in &pares { a.insert(k, v); }
+        for &(k, v) in pares.iter().rev() { b.insert(k, v); }
+        let total: f32 = pares.iter().map(|&(_, v)| v).sum();
+
+        for explore in [0.0f32, 0.5] {
+            let mut r1 = fastrand::Rng::with_seed(42);
+            let mut r2 = fastrand::Rng::with_seed(42);
+            for _ in 0..50 {
+                assert_eq!(
+                    TripleGrammar::sample_t2_dist(&mut r1, &a, total, 1.0, explore),
+                    TripleGrammar::sample_t2_dist(&mut r2, &b, total, 1.0, explore),
+                    "explore={explore}"
+                );
+            }
         }
     }
 }

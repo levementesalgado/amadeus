@@ -53,7 +53,25 @@ struct Cfg {
     comparar: bool,
     dois_fases: bool,
     verboso: bool,
+    /// Segue gerando além do fim de frase (lex 0) até `n` tokens novos,
+    /// concatenando sentenças. Sem isso a geração para no primeiro ponto.
+    continuar: bool,
     prompt: String,
+}
+
+#[derive(Clone, Copy)]
+enum Modo {
+    Cascata,
+    Snn,
+    DuasFases,
+}
+
+fn gerar_bloco(g: &mut TripleGrammar, modo: Modo, seed: &[Token7], n: usize) -> Vec<Token7> {
+    match modo {
+        Modo::Snn => g.generate_with_snn(seed, n),
+        Modo::DuasFases => g.generate_two_phase(seed, n),
+        Modo::Cascata => g.generate(seed, n),
+    }
 }
 
 fn uso() -> ! {
@@ -61,7 +79,8 @@ fn uso() -> ! {
         "uso: gerar [flags] \"texto do prompt\"\n\
          \n\
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
-         \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases  --verboso"
+         \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
+         \x20      --continuar  --verboso"
     );
     std::process::exit(2);
 }
@@ -79,6 +98,7 @@ fn parse_args() -> Cfg {
         comparar: false,
         dois_fases: false,
         verboso: false,
+        continuar: false,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -101,6 +121,7 @@ fn parse_args() -> Cfg {
             "--sem-snn" => cfg.sem_snn = true,
             "--comparar" => cfg.comparar = true,
             "--dois-fases" => cfg.dois_fases = true,
+            "--continuar" => cfg.continuar = true,
             "--verboso" => cfg.verboso = true,
             "-h" | "--help" => uso(),
             outra if outra.starts_with("--") => {
@@ -147,9 +168,25 @@ impl Lexico {
         let mut forma_para_id = HashMap::new();
         let mut forma_para_morph = HashMap::new();
         if !g.form_to_id.is_empty() {
+            // Determinístico: `form_to_id` é HashMap, então iterar e usar
+            // `.or_insert` escolhia "Brasil" ou "brasil" conforme o layout
+            // da memória — o mesmo `--seed` dava gerações diferentes.
+            // Duas passadas: 1ª só formas já minúsculas; 2ª o resto
+            // (preenche lacunas). Empate entre maiúsculas → menor id.
+            let mut resto: Vec<(String, u32, u16)> = Vec::new();
             for (forma, &(id, morph)) in &g.form_to_id {
-                forma_para_id.entry(forma.to_lowercase()).or_insert(id);
-                forma_para_morph.entry(forma.to_lowercase()).or_insert(morph);
+                let chave = forma.to_lowercase();
+                if forma.chars().all(|c| !c.is_uppercase()) {
+                    forma_para_id.entry(chave.clone()).or_insert(id);
+                    forma_para_morph.entry(chave).or_insert(morph);
+                } else {
+                    resto.push((chave, id, morph));
+                }
+            }
+            resto.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            for (chave, id, morph) in resto {
+                forma_para_id.entry(chave.clone()).or_insert(id);
+                forma_para_morph.entry(chave).or_insert(morph);
             }
         } else {
             for (id, forma) in g.lex_forms.iter().enumerate() {
@@ -256,10 +293,24 @@ impl Lexico {
                 .filter(|f| !f.is_empty())
                 .map(String::as_str)
                 .unwrap_or("?");
-            // Continuação de sublema gruda na palavra anterior (Fase 5, item 2).
+            // Continuação de sublema gruda na palavra anterior (Fase 5,
+            // item 2). Fase 7: só cola se a concatenação existir como
+            // forma no GGUF (`form_to_id`); senão separa — evita
+            // "sem lastro" tipo "interceptariamtreat".
             if t.is_continuation() {
-                if let Some(last) = palavras.last_mut() { last.push_str(forma); }
-                else { palavras.push(forma.to_string()); }
+                let colado = match palavras.last() {
+                    Some(prev) => {
+                        let cand = format!("{prev}{forma}");
+                        let ok = g.form_to_id.contains_key(&cand)
+                            || g.form_to_id.contains_key(&cand.to_lowercase());
+                        if ok { Some(cand) } else { None }
+                    }
+                    None => None,
+                };
+                match (colado, palavras.last_mut()) {
+                    (Some(c), Some(last)) => *last = c,
+                    _ => palavras.push(forma.to_string()),
+                }
             } else {
                 palavras.push(forma.to_string());
             }
@@ -354,6 +405,13 @@ fn main() {
     );
 
     let usar_snn = !cfg.sem_snn && g.snn.is_some();
+    let modo = if usar_snn {
+        Modo::Snn
+    } else if cfg.dois_fases {
+        Modo::DuasFases
+    } else {
+        Modo::Cascata
+    };
     let mut tempos = Vec::with_capacity(cfg.reps);
 
     for rep in 0..cfg.reps {
@@ -382,12 +440,60 @@ fn main() {
         };
         tempos.push(inicio.elapsed().as_secs_f64());
 
+        let mut saida = saida;
+        // `--continuar`: a geração para no primeiro `lex == 0` (ponto).
+        // Retoma com o histórico atual (sentença seguinte) até completar
+        // `n` tokens novos. Sem isso, prompts como "o Brasil é um país
+        // grande" rendem poucas palavras.
+        if cfg.continuar {
+            if let Some(mut out) = saida.take() {
+                let mut voltas = 0;
+                while out.len().saturating_sub(seed.len()) < cfg.n && voltas < 8 {
+                    let falta = cfg.n - out.len().saturating_sub(seed.len());
+                    let antes = out.len();
+                    out = gerar_bloco(&mut g, modo, &out, falta);
+                    voltas += 1;
+                    if out.len() <= antes {
+                        break;
+                    }
+                }
+                saida = Some(out);
+            }
+        }
+
         if let Some(out) = saida {
             let novos = out.len().saturating_sub(seed.len());
             println!();
             println!("[{rep}] {}", Lexico::decompilar(&g, &out));
             if cfg.verboso {
                 println!("      {} tokens novos", novos);
+            }
+            // Densidade e "lastro" (Fase 7): tokens por palavra e
+            // distribuição da contagem unigram das palavras geradas.
+            let mut palavras = 0usize;
+            let (mut freq, mut med, mut rara, mut zero) = (0usize, 0usize, 0usize, 0usize);
+            let mut soma_cnt = 0.0f64;
+            for t in out.iter().skip(seed.len()) {
+                if t.is_continuation()
+                    || t.morph_class() == amadeus::amadeus_m::token7::CLASS_PONTUACAO
+                    || t.lex == 0
+                {
+                    continue;
+                }
+                palavras += 1;
+                let c = g.hier.clause.unigram.get(&t.lex).copied().unwrap_or(0.0) as f64;
+                soma_cnt += c;
+                if c >= 100.0 { freq += 1; }
+                else if c >= 10.0 { med += 1; }
+                else if c > 0.0 { rara += 1; }
+                else { zero += 1; }
+            }
+            if palavras > 0 {
+                println!(
+                    "      {novos} tokens / {palavras} palavras = {:.2} tok/palavra | lastro: freq {freq} | med {med} | rara {rara} | fora {zero} | cnt médio {:.1}",
+                    novos as f64 / palavras as f64,
+                    soma_cnt / palavras as f64
+                );
             }
         }
     }
