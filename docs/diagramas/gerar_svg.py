@@ -386,7 +386,7 @@ def diagrama_geracao(path: str):
         ("chave() FxHash → CtxKey u64", "chave canônica do contexto"),
         ("HyperCube::lookup_ctx", "pending → shards (mmap) → table"),
         ("Interpolação Jelinek–Mercer", "λ por ordem + peso do unigram"),
-        ("sample_lex_modulated", "temperatura · exploração · Hamming(graph)"),
+        ("sample_lex_modulated", "temperatura · exploração · top-p opt-in"),
         ("refine_token + concordância", "morph/style via T2 agreement"),
         ("SNN + T3 coesão", "amostragem coesa; fallback lexical"),
         ("Token7 final → append", "histórico cresce; repete o laço"),
@@ -416,8 +416,9 @@ def diagrama_geracao(path: str):
 
     # descompilação
     yd = yf + 52
-    s.box(x, yd, w, 56, "Compiler::decompile(tokens) → String", [
+    s.box(x, yd, w, 72, "Compiler::decompile(tokens) → String", [
         "(id, morph) → forma superficial determinística",
+        "pontos internos viram novas frases capitalizadas",
     ], "amber", 13, 10.5)
     s.line(x + w / 2, yf + 26, x + w / 2, yd - 2, stroke=INK, sw=1.6)
     s.arrow(x + w / 2, yf + 26, x + w / 2, yd - 2, stroke=INK)
@@ -450,11 +451,13 @@ def diagrama_geracao(path: str):
         "  table/pending ficam vazios",
     ], "green", 14, 11)
 
-    s.box(px, 770, pw, 150, "Decisões de amostragem", [
+    s.box(px, 770, pw, 184, "Decisões de amostragem", [
         "temperatura t → distribuição mais plana/afiada",
         "exploration_rate → mistura com uniforme",
         "graph_alpha → similaridade por Hamming",
         "cohesion_alpha → tópico corrente (momentum)",
+        "top_p (opt-in) → corta a cauda de candidatos",
+        "continuar → retoma após o ponto até completar n",
     ], "violet", 14, 11)
 
     s.save(path)
@@ -465,7 +468,7 @@ def diagrama_geracao(path: str):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def diagrama_uml(path: str):
-    s = SVG(1440, 1060)
+    s = SVG(1440, 1240)
     s.text(40, 42, "AMADEUS — UML de classes (visão estrutural)", 24, INK, "start", "bold")
     s.text(40, 66, "Relações de composição (◆), uso (→) e dependência opcional (⇢)", 13, MUTED)
 
@@ -519,11 +522,14 @@ def diagrama_uml(path: str):
         "graph: Map<u32,u32>   graph_alpha",
         "snn: Option<SpikingNetwork>",
         "lex_forms: Vec<String>",
+        "form_to_id: Map<String, (u32,u16)>",
         "shard_dir: Option<String>",
+        "factored: Option<FactoredCube>",
     ], [
         "train(tokens)",
         "generate(seed, max_len)",
         "generate_with_snn(seed, max_len)",
+        "generate_two_phase(seed, max_len)",
         "save_gguf() / load_gguf()",
     ], "violet")
 
@@ -544,12 +550,28 @@ def diagrama_uml(path: str):
         "lambda: Vec<f32>  unigram_weight",
         "shards: Option<ShardStore>",
         "pending: CtxTable",
+        "top_p: f32 (nucleus, opt-in)",
+        "kn_discounts / lambdas_by_band",
+        "dim_mask: u32  spill_threshold",
     ], [
         "train(tokens, depths)",
         "lookup_ctx(ctx) -> CandsView",
         "sample_lex(…) -> u32",
+        "sample_lex_modulated(…)",
+        "prob_lex_fast_with_sum(…)",
         "migrate_to_spill(dir)",
     ], "blue")
+
+    s.uml(540, 1030, 360, "FactoredCube", [
+        "views: Vec<HyperCube> (3)",
+        "weights: Vec<f32>   names: Vec<String>",
+        "lex (DIM_LEX) · cls (DIM_MORPH) · mix",
+    ], [
+        "train(tokens, depths)",
+        "lex_dist(history, depths)",
+        "sample_two_phase(…)",
+        "em_train_weights_heldout()",
+    ], "rose")
 
     # coluna 3
     s.uml(1040, 96, 360, "CtxTable", [
@@ -601,13 +623,18 @@ def diagrama_uml(path: str):
     s.edge("CtxTable", "bottom", "Candidate", "top", "0..n", "composition", C["green"][1])
     s.edge("HyperCube", "right", "ShardStore", "left", "0..1", "composition", C["blue"][1])
     s.edge("ShardStore", "bottom", "Shard", "top", "0..n", "composition", C["blue"][1])
+    # TripleGrammar → FactoredCube: rota pelo vão entre as colunas 2 e 3
+    s.line(900, 220, 960, 220, stroke=MUTED, sw=1.6, dash="6 5")
+    s.line(960, 220, 960, 1101, stroke=MUTED, sw=1.6, dash="6 5")
+    s.arrow(960, 1101, 902, 1101, stroke=MUTED, sw=1.6, dash="6 5")
+    s.text(966, 660, "0..1 fatorado", 10, MUTED)
     # rota pelo vão entre as colunas para não atravessar HierarchicalCubo
     s.line(540, 380, 510, 380, stroke=MUTED, sw=1.6, dash="6 5")
     s.line(510, 380, 510, 890, stroke=MUTED, sw=1.6, dash="6 5")
     s.arrow(510, 890, 402, 890, stroke=MUTED, sw=1.6, dash="6 5")
     s.text(516, 700, "0..1", 10, MUTED, "middle")
 
-    s.text(40, 1022, "◆ composição   → uso   ⇢ dependência opcional   • Slot e Candidate vivem dentro da arena da CtxTable", 10.5, MUTED)
+    s.text(40, 1202, "◆ composição   → uso   ⇢ dependência opcional   • Slot e Candidate vivem dentro da arena da CtxTable", 10.5, MUTED)
     s.save(path)
 
 
