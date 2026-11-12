@@ -37,6 +37,12 @@ def limpar(texto: str) -> str:
     # Atributos residuais de <table>/<infobox> sem tags (RESAMPLE_UNIFORME):
     # `align="left"`, `style="..."`, `class="..."`, `width=5`, `categoria:...`
     t = re.sub(r"(?i)\b(?:align|style|class|width|height|valign|bgcolor|colspan|rowspan)=\"[^\"]*\"", " ", t)
+    # Aspas simples e tabelas wiki (`{| class='wikitable'`, `|chave=valor`):
+    # apareciam 36× no corpus resampleado de 40 MB (resíduo pequeno).
+    t = re.sub(r"(?i)\b(?:align|style|class|width|height|valign|bgcolor|colspan|rowspan)='[^']*'", " ", t)
+    t = re.sub(r"(?i)^\s*\|\s*[\w-]+\s*=", " ", t, flags=re.M)
+    t = re.sub(r"(?i)^\s*\{\|.*$", " ", t, flags=re.M)
+    t = re.sub(r"(?i)^\s*\|\}.*$", " ", t, flags=re.M)
     t = re.sub(r"(?i)\b(?:align|style|class|width|height|valign|bgcolor|colspan|rowspan)=[^\s\"']+", " ", t)
     t = re.sub(r"(?i)\bcategoria:[^\s]*", " ", t)
     t = re.sub(r"\{\{.*?\}\}", " ", t, flags=re.S)
