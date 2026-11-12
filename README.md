@@ -1,8 +1,11 @@
-# AMADEUS — README unificado (atualizado em 2026-11-07, Fase 3)
+# AMADEUS — README unificado (atualizado em 2026-11-12, Fase 7)
 
 > Documentação consolidada: todos os `.md` do repositório foram unificados neste
 > arquivo. O texto histórico foi reescrito para refletir o código atual; onde um
 > número antigo ainda é citado, ele é marcado como histórico.
+>
+> **Mapa completo da arquitetura:** [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md).
+> **Achados medidos:** [`docs/DESCOBERTAS.md`](docs/DESCOBERTAS.md).
 
 ## 1. Visão geral
 
@@ -32,8 +35,17 @@ O único caminho de execução validado hoje:
 
 ```bash
 cargo run --release --bin train_wikipedia      # gera o modelo
+cargo run --release --bin gerar -- --modelo training/wikipedia_v9.gguf --shards training/spills/v9 "o Brasil é um país grande"
 cargo run --release --bin benchmark_wikipedia  # avalia
 ```
+
+**Estado em 2026-11-12 (Fase 7):** modelo de produção `training/wikipedia_v9.gguf`
+(1,2 GB) + `training/spills/v9` (68 shards, 736 MB), treinado com corpus sem
+IDs e filtro de document frequency (`AMADEUS_MIN_DF=3`). Medido no clone da
+Fase 0: `PPL_lex_IV` 608,54 → 576,07 e cauda rara na geração ~64% → ~43%
+(ver `docs/FASE7_QUALIDADE.md`). O subword continua opt-in (`AMADEUS_SUBWORD=1`);
+o default é sem subword. `underworld.gguf` (230 KB) é o modelo-demo PCFG, não
+o modelo de produção.
 
 ## 2. Token7 — representação atual
 
@@ -231,8 +243,9 @@ Diagramas (tokenização de bits, memória, geração e UML), em SVG/PNG e Merma
 Outros componentes: `SNN` (spiking 7 outputs POS + STDP; 82,8% top-1 é
 histórico da v6 — medido em held-out por artigo na Fase 0: **73,06% vs
 36,42%** majoritária; a SNN **não aparece** na PPL de cláusula, só repondera
-T3 em `generate_with_snn`), `EmbeddingCompressor` (4096D → GRAPH 32-bit),
-`DualGgufLoader`, `ConsciousnessState`, `CollatzOscillator` (seed 27,
+T3 em `generate_with_snn`), `FactoredCube` (3 visões — lex, cls, mix — com
+pesos aprendidos em held-out; geração em duas fases, opt-in),
+`EmbeddingCompressor` (4096D → GRAPH 32-bit), `DualGgufLoader`, `ConsciousnessState`, `CollatzOscillator` (seed 27,
 par=originalista, ímpar=vanguardista — existe no código, mas só regula
 `ConsciousnessState`/`Constitution`; **fora** da PPL/CUBO medida), `PedagogicalLoop` + comando `/porque`, `Teacher`,
 `Agnes` (LLM pedagoga via API), `Constitution`, `Friction`, `SyntaxAST`,
@@ -282,6 +295,8 @@ contagens é o comportamento correto de uma tabela de frequência.
 ```bash
 cargo run --release --bin train_wikipedia -- <args>   # corpus Wikipédia
 cargo run --release --bin benchmark_wikipedia        # avalia
+cargo run --release --bin gerar -- "prompt"          # gera + densidade/lastro
+cargo run --release --bin mede_fase0 -- --wiki-dir ... --gguf ...  # PPL held-out
 cargo run --release --bin train_iterative            # treino iterativo
 cargo run --release --bin test_compiler              # decompõe frase em Token7
 cargo run --release --bin ollama_ls                  # modelos .gguf do Ollama

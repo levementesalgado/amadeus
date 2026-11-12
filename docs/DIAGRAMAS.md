@@ -9,6 +9,12 @@ Os números são os medidos no corpus da Wikipédia (7,67 M contextos brutos,
 1,167 M contextos de oração no shard) e na tabela sintética de 200 mil
 contextos. Nada aqui é estimativa de projeto: é o que o código faz hoje.
 
+> **Estado:** 2026-11-12 (Fase 7). O mapa completo está em
+> [`ARQUITETURA.md`](ARQUITETURA.md); os achados medidos, em
+> [`DESCOBERTAS.md`](DESCOBERTAS.md). Os diagramas 01–03 continuam válidos;
+> o UML (04) foi refeito para incluir `FactoredCube`, `top_p` e os campos
+> novos do `HyperCube`.
+
 | Arquivo | Conteúdo |
 |---|---|
 | `diagramas/01-token7.svg` | `Token7` (20 B), bitfield `morph`, `pack8d` (128 bits) |
@@ -196,7 +202,7 @@ flowchart TD
     N --> T["Token7 final → append"]
     T --> Q{"lex == 0<br/>ou max_len?"}
     Q -- "não" --> D
-    Q -- "sim" --> X["Compiler::decompile(tokens) → String"]
+    Q -- "sim" --> X["decompile(tokens) → String<br/>pontos internos viram novas frases"]
 ```
 
 Notas do laço:
@@ -205,7 +211,15 @@ Notas do laço:
   mudar quando a pontuação entra;
 - `lookup_ctx` consulta primeiro o `pending` (ainda em RAM), depois os shards
   via mmap e por fim a `table` — nessa ordem, para não perder contexto recém-treinado;
-- `lex == 0` é o token de parada.
+- `lex == 0` é o token de parada. Com `--continuar`, a geração retoma com o
+  histórico atual até completar `n` tokens (12 voltas); se o sampler devolve
+  0 sem avançar, um ponto é injetado e a sentença seguinte começa;
+- `--top-p P` (nucleus) corta a cauda de candidatos antes de amostrar. Medido
+  no v9: densidade 1,11 → 1,05 (P=0,9) → 1,02 (P=0,7), mas a fração de
+  palavras raras (~60%) quase não muda;
+- `AMADEUS_SUBWORD=1`: partes de continuação (`SUB_MORPH_CONT`) só colam na
+  palavra anterior se a forma concatenada existir no GGUF; senão viram
+  palavras separadas.
 
 ### 3.2 Quatro níveis hierárquicos
 
@@ -231,15 +245,18 @@ de cima condiciona o de baixo; os resumos treinados sobem.
 ```mermaid
 flowchart LR
     A["HyperCube::train<br/>contextos de ordem 1..N"] --> B["EM aprende λ<br/>interpolação"]
-    B --> C{"contextos ≥ 1 M?"}
+    B --> C{"spill ligado?"}
     C -- "não" --> D["fica em RAM"]
-    C -- "sim" --> E["migrate_to_spill(dir)"]
+    C -- "sim" --> E["pending acumula<br/>flush a cada AMADEUS_SPILL_THRESHOLD<br/>(default 2 M ctx)"]
     E --> F["flush_pending()<br/>grava shard v3"]
     F --> G["table/pending vazios<br/>leitura por mmap"]
 ```
 
-`SPILL_MIN_CTX = 1_000_000`. Abaixo disso o custo de disco não compensa; acima,
-o `load_gguf` migra automaticamente e reescreve o `.cuboshard`.
+`SPILL_MIN_CTX = 1_000_000` no `load_gguf`: um modelo já carregado com ≥ 1 M
+contextos no `clause` é migrado automaticamente para `<modelo>_shards` (ou
+`--shards`) e o `.cuboshard` é escrito. No treino, o spill só acontece se
+`--spill-dir` for passado; o flush é controlado por
+`AMADEUS_SPILL_THRESHOLD`.
 
 ---
 
@@ -304,9 +321,13 @@ classDiagram
         +float graph_alpha
         +snn Option~SpikingNetwork~
         +shard_dir Option~String~
+        +lex_forms Vec~String~
+        +form_to_id Map~String, tuple~
+        +factored Option~FactoredCube~
         +train(tokens)
         +generate(seed, max_len)
         +generate_with_snn(seed, max_len)
+        +generate_two_phase(seed, max_len)
         +save_gguf() / load_gguf()
     }
 
@@ -317,6 +338,7 @@ classDiagram
         +HyperCube text
         +train(tokens)
         +generate(seed, max_len)
+        +seed(u64)
     }
 
     class HyperCube {
@@ -326,10 +348,33 @@ classDiagram
         +lambda Vec~f32~
         +pending CtxTable
         +shards Option~ShardStore~
+        +float top_p
+        +kn_discounts / lambdas_by_band
+        +u32 dim_mask
         +train(tokens, depths)
         +lookup_ctx(ctx) CandsView
         +sample_lex()
+        +sample_lex_modulated()
+        +prob_lex_fast_with_sum()
         +migrate_to_spill(dir)
+    }
+
+    class FactoredCube {
+        +Vec~HyperCube~ views
+        +Vec~f32~ weights
+        +Vec~String~ names
+        +train(tokens, depths)
+        +lex_dist(history, depths)
+        +sample_two_phase(...)
+        +em_train_weights_heldout()
+    }
+
+    class ViewSpec {
+        +String name
+        +usize order
+        +u32 dim_mask
+        +f32 weight
+        +lex() / cls() / mix()
     }
 
     class CtxTable {
@@ -371,7 +416,10 @@ classDiagram
     Compiler *-- AffixVocabulary
     TripleGrammar ..> Compiler : ids/forms
     TripleGrammar *-- HierarchicalCubo
+    TripleGrammar *-- "0..1" FactoredCube : fatorado
     HierarchicalCubo *-- "4" HyperCube
+    FactoredCube *-- "3" HyperCube : visões
+    FactoredCube ..> ViewSpec : from_specs
     HyperCube *-- CtxTable
     CtxTable *-- "0..n" Candidate
     HyperCube *-- "0..1" ShardStore
@@ -391,8 +439,10 @@ todas as relações são de posse ou de dependência.
 | `TripleGrammar`, `SpikingNetwork` | `src/amadeus_m/triple_grammar.rs` |
 | `HierarchicalCubo` | `src/amadeus_m/hierarchical.rs` |
 | `HyperCube`, `pack8d` | `src/amadeus_m/hypercube.rs` |
+| `FactoredCube`, `ViewSpec` | `src/amadeus_m/factored.rs` |
 | `CtxTable`, `Candidate`, `Slot` | `src/amadeus_m/ctx_table.rs` |
 | `ShardStore`, `Shard` | `src/amadeus_m/shard.rs` |
+| filtro de DF (funções) | `src/amadeus_m/document_freq.rs` |
 
 ---
 
@@ -410,4 +460,10 @@ todas as relações são de posse ou de dependência.
 | `sentence` (Wikipédia) | 38 B/entrada | `harness_medicao` |
 | Índice do shard | 13.057.656 B | shard Wikipédia |
 | Shard Wikipédia (v3) | 26.451.966 B | `00000.cuboshard` |
-| Limite de spill | 1.000.000 ctx | `triple_grammar.rs` |
+| Limite de spill (`load_gguf`) | 1.000.000 ctx | `triple_grammar.rs` |
+| Flush no treino | 2.000.000 ctx (default) | `AMADEUS_SPILL_THRESHOLD` |
+| v9 GGUF | 1,2 GB | `training/wikipedia_v9.gguf` |
+| v9 shards | 736 MB em 68 arquivos | `training/spills/v9` |
+| DF `df < 3` | 68,8% dos tipos / 4,3% dos tokens | `FASE7_QUALIDADE.md` §7.1 |
+| top-p 0,9 (v9) | densidade 1,11 → 1,05 | `FASE7_QUALIDADE.md` §5 |
+| top-p 0,7 (v9) | densidade 1,11 → 1,02 | `FASE7_QUALIDADE.md` §5 |
