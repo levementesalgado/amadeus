@@ -42,6 +42,10 @@ def limpar(texto: str) -> str:
     t = re.sub(r"^==+[^=]*==+.*$", "", t, flags=re.M)
     t = re.sub(r"\n\s*[*#;].*$", "", t, flags=re.M)
     t = re.sub(r"https?://\S+", " ", t)
+    # IDs de documento Carolina (title = WIK000577417dq etc.) vazam para o
+    # corpo e viram "palavras" de alta frequência no treino (Fase 7,
+    # 2026-11-11: 3000 em wik, 13456 em uni — um por arquivo).
+    t = re.sub(r"\b(?:WIK|UNI|PUB|SOC|DAT|LEG|JUD)\d{6,}[a-z]*\b", " ", t, flags=re.I)
     t = t.replace("'''", " ").replace("''", " ")
     t = re.sub(r"(?im)^\s*(ver também|leia também|referências|bibliografia|ligações externas|notas).*$", "", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
@@ -111,7 +115,13 @@ def main() -> int:
 
     def save_doc(kept: int, title: str, cleaned: str) -> str:
         safe = re.sub(r"[^0-9A-Za-zÀ-ÿ_ -]+", "_", title).strip().replace(" ", "_")[:100] or f"doc_{kept}"
-        (out / f"{kept:04d}_{safe}.txt").write_text(f"# {title}\n\n{cleaned}", encoding="utf-8")
+        # O `<title>` da Carolina é o ID do documento (WIK000577417dq), não
+        # um título: escrevê-lo como cabeçalho injetava o ID no treino.
+        if re.fullmatch(r"[A-Za-z]{3}\d{6,}[a-z]*", title):
+            corpo = cleaned
+        else:
+            corpo = f"# {title}\n\n{cleaned}"
+        (out / f"{kept:04d}_{safe}.txt").write_text(corpo, encoding="utf-8")
         return title
 
     if args.taxonomy == "wik":
