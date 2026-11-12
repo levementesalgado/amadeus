@@ -161,6 +161,10 @@ pub struct HyperCube {
     /// Se true, `train()` não estima lambdas (Fase 1: lambdas fora do
     /// treino online, estimados em held-out). Padrão false (EM em-amostra).
     pub freeze_lambda: bool,
+    /// Amostragem nucleus (top-p) na geração (Fase 7). `0.0` = desligada;
+    /// `0.9` corta a cauda de candidatos raros antes de amostrar. Só geração
+    /// e só via `sample_lex_modulated`; não afeta PPL.
+    pub top_p: f32,
 }
 
 impl HyperCube {
@@ -194,6 +198,7 @@ impl HyperCube {
             spill_threshold: std::env::var("AMADEUS_SPILL_THRESHOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000_000),
             dim_mask: DIM_ALL,
             kn_discount: std::env::var("AMADEUS_KN_DISCOUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            top_p: 0.0,
             freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
         }
     }
@@ -917,6 +922,7 @@ impl HyperCube {
 
         let t = temp.max(0.01);
         let t_band = std::env::var("AMADEUS_TEMP_BAND").is_ok_and(|v| v == "1");
+        let top_p = self.top_p;
         let mut sum = 0.0f64;
         let mut probs: Vec<(u32, f64)> = Vec::new();
         for (&lx, &prob) in &dist {
@@ -930,6 +936,30 @@ impl HyperCube {
             if w > 0.0 { sum += w; probs.push((lx, w)); }
         }
         if sum <= 0.0 { return 0; }
+
+        // Nucleus (top-p): corta a cauda de candidatos improváveis antes de
+        // amostrar. Endereça o "sem lastro" — hoje ~70% das palavras geradas
+        // são raras (contagem < 10). Determina ordem estável por peso
+        // decrescente e, no empate, por lex crescente.
+        if top_p > 0.0 && top_p < 1.0 && probs.len() > 1 {
+            probs.sort_unstable_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.0.cmp(&b.0))
+            });
+            let alvo = sum * top_p as f64;
+            let mut cum = 0.0;
+            let mut keep = probs.len();
+            for (i, (_, w)) in probs.iter().enumerate() {
+                cum += *w;
+                if cum >= alvo {
+                    keep = i + 1;
+                    break;
+                }
+            }
+            probs.truncate(keep);
+            sum = probs.iter().map(|(_, w)| *w).sum();
+        }
 
         // Ordena por lexema antes da varredura cumulativa. A ordem de iteração
         // do HashMap é detalhe de implementação, e a amostra depende dela:
