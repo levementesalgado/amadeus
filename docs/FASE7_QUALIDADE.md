@@ -112,3 +112,29 @@ em ≥ N artigos (ex.: N = 3 ou 5). Nomes próprios de um único artigo e
 resíduos caem; vocabulário comum fica. Retreinar v9 e medir `rara` e
 `cnt médio` antes→depois com o mesmo prompt/seeds. É a alavanca objetiva
 para o "sem lastro" — o top-p já mostrou que sampler sozinho não resolve.
+
+### 7.1 Implementação e medição do DF (v9)
+
+`train_wikipedia` ganhou `AMADEUS_MIN_DF=N` (default 0/1 = desligado):
+
+- `contar_df`: conta em quantos **documentos** (artigo wiki ou romance)
+  cada palavra minúscula aparece — repetição no mesmo documento conta 1.
+- `filtrar_df`: troca por espaço só as palavras com `df < N`, antes do
+  Morfessor; números, hífens e pontuação ficam.
+- Só documentos de treino entram na contagem e no filtro; o held-out
+  permanece intocado.
+- Testes: `cargo test --release --bin train_wikipedia df_tests` (3/3).
+
+Distribuição medida no corpus de treino (6.024 documentos, 206.380
+tipos, 6,24M tokens):
+
+| corte | tipos removidos | tokens removidos |
+|---|---:|---:|
+| df < 2 | 56,3% | 2,97% |
+| df < 3 | 68,8% | 4,32% |
+| df < 5 | 78,5% | 6,11% |
+| df < 10 | 86,8% | 9,09% |
+
+Escolha: **df ≥ 3** — remove a maior parte do vocabulário de cauda
+pagando 4,3% dos tokens. v9 em treino (`training/wikipedia_v9.gguf`);
+resultado e comparação de lastro entram abaixo quando fechar.
