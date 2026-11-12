@@ -201,12 +201,19 @@ melhorar a qualidade. Fila:
 
 1. **Geração em dois-fases (fatorado) como default** — IV medido melhor
    (409 vs 606) que a cascata simples; hoje só com `--dois-fases`.
-   Comparar (usuário julga).
-2. **Curto-circuito do "sem lastro"**: pesos/temperatura por faixa e o
-   `explore` realimentado; medir taxa de palavra fora do dicionário
-   na geração (métrica objetiva de "lastro").
-3. **Mistura narrativa no v7**: checar coesão com a narrativa pub na
-   geração (o v7c saiu curto, 16/30 tokens, no teste dois-fases).
+   Comparar (usuário julga). **Pendente de decisão.** Se ligado por
+   default, vira baseline das medições seguintes.
+2. **Curto-circuito do "sem lastro"** — `--top-p` (nucleus) feito e
+   medido: reduz densidade mas não a cauda rara (ver
+   `docs/FASE7_QUALIDADE.md` §5). Métrica objetiva (densidade + faixas
+   de contagem unigram) já está no `gerar`. Próximo: filtro de document
+   frequency no corpus + v9.
+3. **Mistura narrativa no v7** — checar coesão com a narrativa pub na
+   geração. Ainda não avaliado (é julgamento do usuário).
+
+Feito na Fase 7 (mecânico, `docs/FASE7_QUALIDADE.md`): `--continuar`,
+métrica densidade/lastro, reprodutibilidade por seed, remoção de IDs
+Carolina, v8 retreinado e verificado, `--top-p`.
 
 **Notas (2026-11-07, início da Fase 5):** Cada escalar fecha com: código
 + teste + número held-out + doc. Produção (`wikipedia_narr.gguf`) só muda
