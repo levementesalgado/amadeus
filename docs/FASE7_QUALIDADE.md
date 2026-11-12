@@ -54,3 +54,10 @@ arquivo, virando "palavra" de alta frequência (apareceu na geração:
 `wik000819363fi`). Correção: não escreve cabeçalho quando o título é ID
 e `limpar` remove `(WIK|UNI|PUB|SOC|DAT|LEG|JUD)\d{6,}[a-z]*`.
 Corpora regenerados (wik em curso). Retreino v8 pendente.
+
+Resíduo medido no corpus de treino (2026-11-11, depois da limpeza dos
+IDs): `wikitable` 36 ocorrências, `style=` 14, `imagem=` 14, `class=` 8,
+`label1=` 2 — todas em `wikipedia_resampled` (40 MB); zero em Carolina e
+narrativa. É 0,0001% do corpus: não justifica regenerar. O `limpar` de
+`tools/resample_dump.py` e `tools/carolina_load.py` ganhou aspas simples
+e linhas de tabela (`{|`, `|}`, `|chave=`) para as próximas gerações.
