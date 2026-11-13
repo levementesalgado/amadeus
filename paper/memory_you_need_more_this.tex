@@ -1,0 +1,1681 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazilian,provide=*]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{../docs/diagramas/}}
+
+\newcommand{\amadeus}{AMADEUS}
+\newcommand{\lex}{\mathrm{lex}}
+\newcommand{\morph}{\mathrm{morph}}
+\newcommand{\ctx}{\mathrm{ctx}}
+\newcommand{\PPL}{\mathrm{PPL}}
+\newcommand{\IV}{\mathrm{IV}}
+\newcommand{\code}[1]{\texttt{#1}}
+\setlength{\emergencystretch}{2em}
+
+\title{Memory, You Need More This\\[0.5em]
+\large Uma tese sobre memória, morfologia e escala em modelos de linguagem}
+\author{Projeto \amadeus}
+\date{12 de novembro de 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este artigo defende uma tese simples: em modelos de linguagem, memória é
+capacidade. A \amadeus{} (\emph{Adaptive Morphological Architecture for
+Dynamic Embodied Understanding System}) é um motor de inferência em Rust,
+CPU-only, que troca a rede neural densa por tabelas de contexto explícitas
+e por uma representação morfológica de 20 bytes. O texto descreve a
+arquitetura, a matemática, o protocolo de avaliação e as medições já
+obtidas em corpus português. A contribuição principal não é um número
+isolado de perplexidade, mas uma leitura de por que a memória muda a curva
+de escala e de por que a cauda rara é o teste decisivo. Também relatamos os
+resultados negativos, porque eles delimitam o que a memória não compra.
+Não alegamos superioridade sobre transformers. Alegamos que, no regime de
+baixo recurso, o orçamento de memória é o gargalo central e que a
+perplexidade agregada esconde o problema que importa. Esta é uma versão
+0.2, deliberadamente incompleta.
+
+\medskip
+\noindent\textbf{Palavras-chave:} modelos de linguagem; memória; morfologia;
+perplexidade; CPU; modelos fatorados.
+\end{abstract}
+
+\noindent\textbf{Status do documento.}
+Este é um rascunho de posição, não um artigo final. Os números marcados
+como medidos vêm dos documentos internos do repositório e dos binários de
+avaliação; as lacunas estão declaradas na Seção~\ref{sec:limitacoes}.
+Faltam baselines externos, múltiplas sementes e a conclusão da própria
+\amadeus. O título é mantido como está por decisão do autor.
+
+\tableofcontents
+
+\section{Introdução}
+\label{sec:intro}
+
+A literatura de modelos de linguagem aprendeu a medir escala em parâmetros,
+tokens e FLOPs \citep{kaplan2020,hoffmann2022}. Essa lente é útil, mas
+esconde uma pergunta anterior: o que o modelo precisa \emph{lembrar} para
+prever o próximo token? Um transformer resolve a pergunta com atenção sobre
+um contexto limitado e com parâmetros que comprimem regularidades do corpus
+\citep{vaswani2017}. A \amadeus{} resolve a mesma pergunta com memória
+explícita: tabelas que associam contextos a distribuições de continuação,
+organizadas em quatro níveis e podadas por suporte estatístico.
+
+A tese deste artigo é que essa escolha não é uma curiosidade de
+implementação. Ela muda o regime de escala. Quando o orçamento é uma CPU e
+poucos gigabytes, memória endereçável e representação morfológica podem
+comprar mais perplexidade do que parâmetros densos. O argumento é de
+posição: não pretendemos provar que a \amadeus{} vence um transformer no
+mesmo corpus, porque essa comparação ainda não foi feita. Pretendemos
+mostrar por que a comparação vale a pena e quais medições já sustentam a
+hipótese.
+
+Há uma segunda tese, metodológica. A perplexidade agregada é uma média
+sobre a distribuição de frequência. Como a distribuição de Zipf concentra
+massa na cabeça e uma cauda longa de eventos raros
+\citep{zipf1949,heaps1978,chacomaZanette2020,fontclos2013}, um modelo pode
+melhorar a média sem resolver a cauda. Se a memória é o mecanismo que
+deveria atacar a cauda, então a avaliação precisa separar as faixas de
+contagem. Por isso, este artigo reporta perplexidade in-vocabulário (IV),
+perplexidade por faixa e fração de palavras raras na geração, não apenas um
+número global.
+
+\paragraph{Contribuições.}
+\begin{enumerate}[leftmargin=1.6em,itemsep=0.25em]
+  \item Uma tese explícita sobre memória como capacidade, formulada em três
+  afirmações testáveis e com critérios de falseabilidade
+  (Seção~\ref{sec:tese}).
+  \item A arquitetura completa da \amadeus, com as estruturas de dados, as
+  equações e as decisões de engenharia que governam treino e inferência
+  (Seções~\ref{sec:arquitetura} a \ref{sec:modelo}).
+  \item Um protocolo de avaliação em português, com split por artigo,
+  perplexidade por palavra, por faixa e métricas de geração
+  (Seções~\ref{sec:protocolo} e \ref{sec:resultados}).
+  \item Um conjunto de resultados negativos que delimitam a posição:
+  Kneser-Ney, top-p, subpalavra como default e fatorado sem SNN
+  (Seção~\ref{sec:negativos}).
+  \item Uma agenda de pesquisa para transformar a posição em prova
+  (Seção~\ref{sec:agenda}).
+\end{enumerate}
+
+\paragraph{O que este artigo não faz.}
+Não apresenta um transformer treinado no mesmo corpus. Não reporta
+múltiplas sementes com intervalos de confiança. Não avalia qualidade
+literária de forma automática. Não propõe uma nova lei de escala. O que ele
+faz é descrever um ponto extremo do espaço de projetos, medir o que já é
+mensurável e dizer com precisão o que ainda falta.
+
+\paragraph{Organização.}
+A Seção~\ref{sec:relacionado} discute o trabalho relacionado. A
+Seção~\ref{sec:tese} formula a tese. A Seção~\ref{sec:arquitetura} dá a
+visão geral da arquitetura. As Seções~\ref{sec:token7} a
+\ref{sec:modelo} detalham representação, memória e modelo estatístico. A
+Seção~\ref{sec:treino} descreve treino e persistência. A
+Seção~\ref{sec:protocolo} define o protocolo. A Seção~\ref{sec:resultados}
+apresenta as medições. As Seções~\ref{sec:discussao} a
+\ref{sec:agenda} discutem, delimitam e concluem. Os apêndices trazem
+formatos, variáveis de ambiente e comandos de reprodução.
+
+\section{Trabalho relacionado}
+\label{sec:relacionado}
+
+\subsection{Modelos n-gram, suavização e a memória explícita}
+
+Modelos n-gram estimam a probabilidade do próximo token a partir de um
+contexto finito e usam suavização para lidar com contextos nunca vistos.
+Kneser-Ney \citep{kneserney1995,chenGoodman1998} é a referência clássica:
+o desconto absoluto e a probabilidade de continuação redistribuem massa
+para eventos raros. A \amadeus{} compartilha a intuição, mas troca a
+contagem de superfície por uma chave conjuntiva de 128 bits e por uma
+hierarquia de contextos. A diferença importante é que a memória é
+explícita: cada contexto tem um endereço, um custo e uma política de
+despejo.
+
+O resultado negativo com Kneser-Ney neste trabalho não é uma refutação do
+método. É uma observação sobre o regime: com contextos muito esparsos e
+contagens pequenas, os descontos estimados saturam e a continuação pura não
+recompõe a massa. O detalhe está na Seção~\ref{sec:negativos}.
+
+\subsection{Modelos neurais e recuperação}
+
+A linhagem neural começa com modelos probabilísticos neurais
+\citep{bengio2003} e chega aos transformers \citep{vaswani2017}. Leis de
+escala mostram que, em regime de compute fixo, há uma alocação ótima entre
+parâmetros e dados \citep{kaplan2020,hoffmann2022}. A \amadeus{} não nega
+essas leis; ela pergunta qual é o análogo de ``parâmetro'' quando o modelo
+é uma tabela. A resposta candidata é o número de contextos endereçáveis e o
+orçamento de bytes por contexto.
+
+Memória externa e recuperação aparecem em modelos neurais como cache
+contínuo \citep{grave2017}, memória de longo alcance \citep{dai2019},
+recuperação aumentada \citep{guu2020,lewis2020} e RETRO
+\citep{borgeaud2022}. Esses trabalhos adicionam memória a uma rede densa.
+A \amadeus{} faz o inverso: a memória é o modelo, e a rede, quando existe,
+é um módulo de desempate. É uma inversão de prioridades, não uma variante
+de atenção.
+
+\subsection{Morfologia e subpalavra}
+
+Morfologia não supervisionada e subpalavra são o outro lado da compressão
+\citep{creutzLagus2002,sennrich2016}. O Morfessor minimiza uma descrição
+de comprimento mínimo \citep{rissanen1978} e produz um inventário de
+morfemas. O BPE \citep{sennrich2016} segmenta palavras raras em sub-tokens.
+Stemmers de regra, como RSLP e Snowball
+\citep{orengoHuyck2001,snowball}, são alternativas mais baratas, mas não
+resolvem o problema de cobertura.
+
+A \amadeus{} usa uma representação híbrida: raiz mais morfologia quando a
+raiz é conhecida, palavra inteira quando não é, e subpalavra opcional
+quando o corpus e o modelo são treinados com a flag. O resultado negativo
+do subword como default (perplexidade por palavra reconstruída 2567 contra
+1433) mostra que compressão de vocabulário não é automaticamente compressão
+de perplexidade. O modelo precisa que a unidade comprimida seja a unidade
+que a estatística vê.
+
+\subsection{Modelos fatorados e baseados em classe}
+
+Modelos de linguagem fatorados e baseados em classe têm uma linhagem antiga
+\citep{brown1992,bilmesKirchhoff2003,kirchhoff2008}. A ideia é escolher
+primeiro uma classe ou um slot e depois o item lexical, reduzindo o suporte
+antes da decisão mais cara. A \amadeus{} instancia essa ideia com três
+visões: \code{lex}, \code{cls} e \code{mix}. A contribuição aqui é a
+combinação com uma representação morfológica explícita e com quantização de
+contagem, não a fatoração em si.
+
+\subsection{Onde a \amadeus{} se posiciona}
+
+A \amadeus{} ocupa um ponto incomum: é um modelo de linguagem completo,
+treinável em CPU, sem retropropagação no caminho principal, com memória
+explícita e avaliação held-out. Não é um protótipo de brinquedo, porque
+tem um pipeline de treino, persistência, testes e artefatos de produção.
+Também não é um modelo de ponta, porque perde para um 5-grama em alguns
+regimes e ainda não foi comparado a um transformer pequeno. O valor do
+ponto é justamente a tensão entre essas duas coisas.
+
+\section{A tese em três afirmações}
+\label{sec:tese}
+
+\subsection{Definições}
+
+Chamamos de \emph{memória} o conjunto de estruturas que o modelo consulta
+para condicionar a próxima predição, incluindo tabelas de contexto,
+contagens, resumos hierárquicos, assinaturas semânticas e pesos de
+interpolação. Chamamos de \emph{capacidade} a quantidade de informação
+útil que o modelo consegue recuperar por byte de memória. O \emph{orçamento}
+é o custo total em bytes e o custo de acesso em tempo.
+
+A perplexidade por palavra é
+\begin{equation}
+\PPL = \exp\!\left(-\frac{1}{N}\sum_{i=1}^{N}\ln P(w_i \mid h_i)\right),
+\label{eq:ppl}
+\end{equation}
+onde \(h_i\) é o histórico disponível. A perplexidade in-vocabulário,
+\(\IV\), restringe a soma aos alvos vistos no treino. A decomposição
+\begin{equation}
+P(w \mid h) = P(\lex \mid h)\,P(\morph \mid \lex, h)
+\label{eq:word}
+\end{equation}
+é exata no \code{Token7} porque o par \((\lex,\morph)\) determina uma única
+forma de superfície.
+
+\subsection{Afirmação 1: memória como capacidade}
+
+Para um orçamento fixo de bytes, memória de contexto explícita compra mais
+perplexidade do que parâmetros densos no regime de baixo recurso. A
+afirmação não diz que memória é sempre melhor. Diz que, quando o corpus é
+pequeno e o hardware é uma CPU, o gargalo deixa de ser a capacidade de
+ajustar pesos e passa a ser a capacidade de recuperar o contexto certo.
+
+O suporte empírico atual é indireto. A \amadeus{} usa 20 bytes por token,
+50 bytes por contexto em uma tabela de 200 mil contextos e 6 bytes por
+candidato. Um transformer pequeno teria parâmetros densos que não são
+endereçáveis por contexto. A comparação de custo é favorável à memória; a
+comparação de qualidade ainda não foi feita. A afirmação é, portanto, uma
+hipótese com evidência de engenharia, não um resultado fechado.
+
+\subsection{Afirmação 2: morfologia como compressão}
+
+Uma unidade lexical que separa raiz e flexão reduz a entropia efetiva sem
+aumentar o vocabulário de contexto. Duas formas da mesma raiz compartilham
+estatística lexical e diferem apenas no campo morfológico. O ganho não vem
+de uma rede maior, mas de uma representação que já carrega a regularidade.
+
+O suporte é misto. A redução de formas para raízes no corpus uniformizado
+foi de apenas 7 a 8\%, e 95,1\% das formas permaneceram opacas. Com 1.074
+raízes extras do Morfessor, a fração de opacas caiu para 94,6\% e a IV caiu
+de 704 para 695. O efeito existe, mas é pequeno. A morfologia ajuda, mas
+não é a alavanca principal neste corpus. A alavanca principal é a memória
+de contexto e a poda da cauda.
+
+\subsection{Afirmação 3: a cauda é o teste}
+
+A média da perplexidade pode melhorar sem que o modelo aprenda a cauda
+rara. Um modelo que só acerta a cabeça da distribuição de Zipf
+\citep{zipf1949} não resolve o problema que motiva a memória. A cauda
+segue a Lei de Heaps \citep{heaps1978,chacomaZanette2020,fontclos2013}.
+Por isso, avaliamos a fração de palavras raras na geração e a perplexidade
+por faixa de contagem, não apenas o número agregado.
+
+O suporte é o mais forte dos três. Na versão v5b, a IV por faixa era 104
+na frequente, 26.351 na média e 400.751 na rara. A PPL agregada de 761
+escondia essa separação. Quando o filtro de document frequency foi aplicado,
+a IV agregada caiu 5,3\%, mas a fração de palavras raras na geração caiu de
+cerca de 64\% para cerca de 43\%. O ganho político está na cauda.
+
+\subsection{Falseabilidade}
+
+A tese seria falseada se, em um corpus fixo e com orçamento de memória
+fixo, um modelo denso de parâmetros comparável ganhasse da \amadeus{} em
+IV e em fração de cauda rara, mantendo o mesmo custo total. Também seria
+falseada se a memória explícita só funcionasse porque o corpus é redundante
+e o ganho desaparecesse em corpus uniforme. A Seção~\ref{sec:limitacoes}
+lista os experimentos que ainda faltam para esse teste.
+
+\section{Visão geral da arquitetura}
+\label{sec:arquitetura}
+
+\subsection{Princípios de projeto}
+
+A \amadeus{} foi construída sobre cinco princípios.
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=0.25em]
+  \item \textbf{Memória endereçável.} Todo contexto tem uma chave canônica,
+  um custo de armazenamento e uma política de acesso. Não há um estado
+  latente implícito que ninguém consegue auditar.
+  \item \textbf{Representação morfológica.} O token separa raiz, flexão,
+  classe, estilo, fonética e semântica. A forma de superfície é derivada,
+  não armazenada em cada tabela.
+  \item \textbf{Backoff explícito.} O modelo interpola ordens e visões com
+  pesos estimados. Quando não há contexto, o unigram serve de piso.
+  \item \textbf{CPU-first.} O caminho principal não usa GPU, retropropagação
+  ou bibliotecas de álgebra densa. O custo é previsível e o modelo cabe em
+  poucos gigabytes.
+  \item \textbf{Medição antes de adoção.} Nenhuma mudança vira default sem
+  ganho held-out positivo. O repositório mantém os resultados negativos.
+\end{enumerate}
+
+\subsection{Pipeline}
+
+O fluxo completo é:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Etapa & Componente \\
+\midrule
+Texto para tokens & \code{Compiler::tokenize} + \code{compile} \\
+Dependências & \code{assign\_dependencies} + \code{compute\_clause\_depths} \\
+Contexto & \code{pack8d} + \code{chave} \\
+Memória & \code{HyperCube}, \code{HierarchicalCubo}, \code{FactoredCube} \\
+Concordância & T2, T2+ \\
+Seleção lexical & T3 \\
+Desempate & SNN + coesão \\
+Saída & \code{decompile} \\
+Persistência & GGUF, CUBO blob, shards \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A Figura~\ref{fig:uml} mostra o UML de classes. A Figura~\ref{fig:token7}
+mostra a representação de 20 bytes.
+
+\begin{figure}[t]
+  \centering
+  \makebox[\textwidth][c]{\includegraphics[width=1.16\textwidth]{04-uml.png}}
+  \caption{UML de classes da \amadeus. Fonte:
+  \code{docs/diagramas/04-uml.svg}.}
+  \label{fig:uml}
+\end{figure}
+
+\subsection{Mapa de módulos}
+
+\begingroup\small
+\begin{longtable}{p{0.26\textwidth}p{0.50\textwidth}p{0.15\textwidth}}
+\toprule
+Módulo & Responsabilidade & No GGUF? \\
+\midrule
+\endhead
+\code{token7.rs} & \code{Token7} de 20 bytes, bitfield \code{morph}, constantes de classe e função & formato \\
+\code{compiler.rs} & texto para \code{Vec<Token7>}; raiz, flexão, colisão, subword, grafos & léxico e raízes \\
+\code{morph\_vocab.rs} & inventário embutido de 84 prefixos, 217 sufixos e 521 raízes & não \\
+\code{syntax.rs} & \code{assign\_dependencies}, sujeito, objeto, agente, clíticos & não \\
+\code{hierarchical.rs} & quatro CUBOs, resumos e geração top-down & sim \\
+\code{hypercube.rs} & \code{HyperCube}, \code{pack8d}, interpolação, top-p, KN & sim \\
+\code{ctx\_table.rs} & índice quente e arena de \code{Candidate} & via blob \\
+\code{shard.rs} & \code{.cuboshard} v3/v2, mmap, spill & arquivos à parte \\
+\code{factored.rs} & três visões fatoradas e amostragem em duas fases & sim \\
+\code{triple\_grammar.rs} & orquestra CUBO, T2, T3, SNN, GRAPH e GGUF & sim \\
+\code{snn.rs} & rede spiking LIF, \code{MorphEncoding}, STDP & sim \\
+\code{semantics.rs}, \code{phonetics.rs} & assinatura semântica e classe fonética do token & indireto \\
+\code{document\_freq.rs} & contagem e filtro de document frequency & não \\
+\code{quant/gguf.rs} & leitor e escritor GGUF & infraestrutura \\
+\bottomrule
+\caption{Mapa de módulos do caminho de produção.}
+\label{tab:modulos}
+\end{longtable}
+\endgroup
+
+Além desses, existem módulos experimentais e pedagógicos:
+\code{affect}, \code{intent}, \code{habit}, \code{recall},
+\code{synthesis}, \code{sediment}, \code{model}, \code{teacher},
+\code{pedagogy}, \code{consciousness}, \code{agnes}, \code{underworld},
+\code{multicode}, \code{collatz}, \code{constitution}, \code{friction},
+\code{pcfg}, \code{hmm}, \code{rhetoric} e \code{self\_play}. Eles não
+participam da PPL do CUBO. O \code{pcfg} gera o corpus sintético do
+\code{underworld.gguf}; o \code{self\_play} alimenta a Fase 11 do treino,
+depois de o GGUF já ter sido salvo.
+
+\subsection{Dois artefatos distintos}
+
+É importante não confundir dois artefatos.
+
+\begin{table}[H]
+\centering
+\caption{Os dois modelos do repositório.}
+\label{tab:artefatos}
+{\small
+\begin{tabular}{p{0.34\textwidth}p{0.14\textwidth}p{0.42\textwidth}}
+\toprule
+Artefato & Tamanho & Papel \\
+\midrule
+\code{underworld.gguf} & 230 KB & demonstração PCFG, teste de fumaça \\
+\code{training/wikipedia\_v9.gguf} & 1,2 GB & modelo de produção da Fase 7 \\
+\code{training/spills/v9} & 736 MB, 68 shards & CUBO clause em disco \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+O \code{underworld.gguf} é gerado por \code{gen\_underworld\_gguf} a partir
+de 500 sequências PCFG. Ele serve para testar o pipeline de ponta a ponta
+sem carregar um modelo grande. Não é o modelo de produção e não deve ser
+citado como resultado de qualidade.
+
+\section{Token7 e o compilador morfológico}
+\label{sec:token7}
+
+\subsection{A unidade de memória}
+
+\code{Token7} tem dez campos e ocupa 20 bytes com \code{repr(C)}. A
+Tabela~\ref{tab:token7} lista os campos. O campo \code{lex} é a raiz, não
+a forma de superfície. O par \((\lex,\morph)\) determina uma única forma, e
+uma colisão força a criação de uma nova raiz. Essa invariante é o que
+permite descomprimir a sequência de volta para texto sem ambiguidade.
+
+\begin{table}[H]
+\centering
+\caption{Campos de \code{Token7}.}
+\label{tab:token7}
+\begin{tabular}{lll}
+\toprule
+Campo & Tipo & Papel \\
+\midrule
+\code{lex} & u32 & raiz lexical \\
+\code{graph} & u32 & assinatura semântica \\
+\code{morph} & u16 & classe, gênero, número, tempo, pessoa, subtipo \\
+\code{syn\_off} & i16 & deslocamento para a cabeça sintática \\
+\code{style} & u16 & figuras de linguagem \\
+\code{semantic} & u16 & relação semântica \\
+\code{syn\_func} & u8 & função sintática \\
+\code{orth} & u8 & traços ortográficos \\
+\code{punct} & u8 & tipo de pontuação \\
+\code{phonetic} & u8 & classe fonética \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{01-token7.png}
+  \caption{Anatomia do \code{Token7} de 20 bytes. Fonte:
+  \code{docs/diagramas/01-token7.svg}.}
+  \label{fig:token7}
+\end{figure}
+
+O bitfield \code{morph} é dividido em classe (bits 0 a 2), gênero (bit 3),
+número (bit 4), tempo (bits 5 a 7), pessoa (bits 8 a 10), subtipo (bits 11
+a 14) e um bit de continuação de subword (bit 15). As classes são
+substantivo, verbo, adjetivo, artigo, preposição, pontuação e outro. As
+funções sintáticas vão de raiz a adjunto, incluindo sujeito, objeto direto,
+objeto indireto e agente da passiva.
+
+\subsection{Tokenização}
+
+O tokenizador trata letras e números como palavras, mantém hífen interno
+(\code{guarda-chuva}) e separa apóstrofo. A regra de dígitos foi corrigida
+na Fase 1: \code{2010} passou a ser um token, em vez de quatro. Isso
+reduziu a fragmentação e trouxe 37 números que faltavam no top-1000.
+
+A pontuação vira token com classe própria. O campo \code{orth} guarda
+traços como maiúscula, dígito e hífen. O campo \code{phonetic} vem de uma
+tabela determinística de dois fonemas e nasalidade. O campo \code{semantic}
+vem de relações declarativas. Nenhum desses campos precisa de rede neural
+para ser calculado.
+
+\subsection{Compilação}
+
+O algoritmo de \code{compile} é:
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=0.2em]
+  \item tokenizar o texto;
+  \item se a forma já está no léxico, reutilizar \((id, morph, class, style)\);
+  \item se não está, tentar decompor em prefixo, raiz e sufixo apenas quando
+  a raiz é conhecida;
+  \item se a raiz não é conhecida, registrar a palavra inteira como raiz
+  opaca;
+  \item se houver colisão de \((id, morph)\), criar uma nova raiz;
+  \item preencher \code{graph}, \code{orth}, \code{phonetic},
+  \code{semantic} e \code{style};
+  \item se \code{AMADEUS\_SUBWORD=1}, segmentar palavras opacas
+  decomponíveis em \(k\) tokens com o bit de continuação.
+\end{enumerate}
+
+O inventário embutido tem 84 prefixos, 217 sufixos e 521 raízes. No corpus
+uniformizado, 95,1\% das formas permanecem opacas. Com 1.074 raízes extras
+derivadas do Morfessor \citep{creutzLagus2002}, a fração de opacas caiu
+para 94,6\% e a IV caiu de 704 para 695. O ganho é real, mas pequeno: o
+gargalo é a cobertura, não o ajuste de lambdas.
+
+\subsection{A invariante de descompilação}
+
+A regra é simples e severa: \((id, morph)\) produz exatamente uma forma.
+Se duas formas diferentes colidem no mesmo par, o compilador força uma
+delas a virar raiz própria. Foi assim que \code{o} e \code{e},
+\code{do} e \code{de}, \code{ele} e \code{ela} passaram a ser entidades
+distintas.
+
+Sem essa invariante, o modelo pode aprender estatística de uma forma e
+descomprimir outra. O bug de IDs do \code{underworld/} mostrou o custo do
+contrário: oito arquivos reusavam IDs de 1 a 5, e o vetor \code{roots}
+sobrescrevia entradas. O modelo resultante fundia \code{ser}, \code{casa},
+\code{o}, \code{de} e \code{e} no mesmo balde. A PPL parecia melhor, mas o
+número era artificial. A Tabela~\ref{tab:ids} mostra o contraste.
+
+\begin{table}[H]
+\centering
+\caption{Efeito de IDs únicos versus IDs colididos no re-treino de 14M.}
+\label{tab:ids}
+\begin{tabular}{lrr}
+\toprule
+Métrica & v5a (colisão) & v5b (IDs únicos) \\
+\midrule
+PPL\_lex IV & 444,65 & 761,55 \\
+PPL\_palavra IV & 703,69 & 1018,27 \\
+Fatorado IV & 265,79 & 451,54 \\
+KN5 IV & 747,95 & 747,95 \\
+OOV\_lex & 8,48\% & 9,39\% \\
+SNN top-1 & 79,10\% & 76,61\% \\
+Prompt 6/6 & 4/6 & 6/6 \\
+Top-1000 & 791/963 & 852/1000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A lição é que uma métrica pode melhorar por motivo errado. A PPL de 444
+não era uma vitória da arquitetura; era uma consequência de fundir lemas
+distintos. O número honesto é 761, e ele é pior que o KN no mesmo corpus.
+O artigo usa o número honesto.
+
+\subsection{Subpalavra}
+
+Com \code{AMADEUS\_SUBWORD=1}, uma palavra opaca decomponível vira \(k\)
+tokens, um por parte, com o bit 15 do \code{morph} marcando continuação.
+O compilador registra cada parte como raiz própria. Na descompilação, as
+continuações são coladas sem espaço.
+
+A medição no clone da Fase 0 mostrou opacas de 94,6\% para 85,1\% e
+redução de formas para raízes de 8,4\% para 20,0\%. As formas sobem de
+52,6 mil para 58,0 mil porque os sublemas registrados contam como formas.
+A PPL por token não é comparável entre tokenizações, porque as sequências
+têm comprimentos diferentes. A comparação justa é por palavra reconstruída:
+2567 com subword contra 1433 sem subword. O subword aumenta a densidade
+(menos tokens por palavra), mas piora a PPL reconstruída.
+
+Por isso, o subword continua opt-in. O default é sem subword. O resultado
+negativo está na Seção~\ref{sec:negativos}.
+
+\subsection{O prompt do gerador}
+
+O prompt do \code{gerar} não usa o mesmo \code{Compiler} do treino. Como o
+inventário não é persistido, o gerador monta um \code{Lexico} a partir de
+\code{form\_to\_id} e \code{lex\_forms} do GGUF. Se a palavra não está no
+léxico, vira \code{<unk>} com classe estimada. Com \code{AMADEUS\_SUBWORD=1},
+o prompt divide a palavra OOV nos mesmos sublemas do treino.
+
+Essa diferença é uma fonte de divergência entre treino e inferência. O
+prompt pode ser compilado com uma segmentação diferente da usada no treino
+se o GGUF não tiver a forma. É uma lacuna de reprodutibilidade que a
+Seção~\ref{sec:limitacoes} registra.
+
+\subsection{Dependências sintáticas e profundidade de oração}
+
+\code{assign\_dependencies} preenche \code{syn\_off} e \code{syn\_func}.
+A função identifica a cabeça da oração, o sujeito, o objeto direto, o
+objeto indireto, o agente da passiva e os clíticos. \code{compute\_clause\_depths}
+produz uma profundidade por token, usada no bit \code{CLAUSE} do contexto.
+
+A profundidade de oração é a dimensão mais importante da ablação. Desligar
+\code{clause} no orçamento de 60 mil tokens reduz a IV de 60.642 para
+25.278, uma melhora de 58\%. Isso não significa que a dimensão seja inútil;
+significa que, com contexto conjuntivo de ordem 9, ela adiciona
+esparsidade sem densidade correspondente. O modelo melhora quando esquece
+a profundidade e volta a contar tokens.
+
+\section{Contexto, tabela e memória}
+\label{sec:memoria}
+
+\subsection{pack8d}
+
+Cada token do histórico é empacotado em 128 bits. A Tabela~\ref{tab:pack}
+lista os campos e as larguras. A chave de um contexto de ordem \(n\) é a
+concatenação de \(n\) pacotes, reduzida a um \code{u64} canônico por
+\code{chave()}.
+
+\begin{table}[H]
+\centering
+\caption{Larguras do \code{pack8d}.}
+\label{tab:pack}
+\begin{tabular}{lrlr}
+\toprule
+Campo & Bits & Campo & Bits \\
+\midrule
+\code{LEX\_HASH} & 16 & \code{GRAPH} & 32 \\
+\code{MORPH} & 16 & \code{PHONETIC} & 8 \\
+\code{SYN\_BIN} & 4 & \code{SEMANTIC} & 16 \\
+\code{SYN\_FUNC} & 4 & \code{CLAUSE} & 4 \\
+\code{PUNCT} & 4 & \code{ORTH} & 8 \\
+\code{STYLE} & 8 & livre & 8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O \code{LEX\_HASH} foi de 16 para 24 bits na Fase 1, usando bits livres. A
+colisão caiu de 1/65.536 para 1/16 milhões. O campo \code{clause} ocupa 4
+bits. O campo \code{graph} ocupa 32 bits.
+
+Um contexto de ordem 9 tem 1.152 bits. A colisão prática é zero. Isso tem
+um custo: nenhum contexto de ordem 9 se repete, e a contagem é sempre 1.
+A esparsidade é estrutural, não um acidente de corpus.
+
+\subsection{A chave canônica}
+
+A chave precisa ser estável entre execuções. O \code{HashMap} do Rust usa
+um hasher com semente aleatória por processo. Se a chave ou a ordem de
+iteração depender do hasher, duas execuções com a mesma semente divergem.
+A Fase 7 corrigiu três pontos de amostragem que varriam mapas:
+\code{Lexico::do\_modelo}, \code{sample\_lex\_map}, \code{sample\_t2\_dist}
+e \code{sample\_cohesive}. Hoje, a mesma semente produz a mesma saída entre
+processos.
+
+\subsection{CtxTable}
+
+A tabela de contextos tem dois níveis. O índice quente é um vetor de
+\code{u32} com sondagem linear e carga entre 2/3 e 3/4. A arena fria
+guarda \code{Candidate \{ lex: u32, cnt: u16 \}} em 6 bytes. O
+\code{Slot} tem 20 bytes: chave baixa, chave alta, soma, deslocamento e
+comprimento. O total medido é de 50 bytes por contexto em 200 mil
+contextos, contra 182 bytes do \code{HashMap<CtxKey, Vec<(u32, f32)>>}
+anterior. A Tabela~\ref{tab:mem} consolida o orçamento.
+
+A contagem é quantizada em log:
+\begin{equation}
+q = \operatorname{round}\!\bigl(\ln(1+c)\cdot 4096\bigr),
+\qquad
+c = \exp(q/4096) - 1.
+\label{eq:quant}
+\end{equation}
+O erro relativo é da ordem de \(1/4096\). A quantização é aplicada só na
+contagem do contexto; o unigram é linear.
+
+\subsection{Shards e spill}
+
+Um \code{.cuboshard} v3 começa com o magic \code{AMDSHRD3} e guarda
+candidatos de 6 bytes. O índice contexto para offset fica em RAM; os
+registros são lidos via \code{mmap}. A versão v2 ainda é lida e convertida
+para um buffer interno na primeira consulta.
+
+O limite de migração no \code{load\_gguf} é \code{SPILL\_MIN\_CTX = 1.000.000}
+contextos. Acima disso, o CUBO \code{clause} é migrado para
+\code{<modelo>\_shards} ou para o diretório passado em \code{--shards}. No
+treino, o spill só acontece se \code{--spill-dir} for passado; o flush é
+controlado por \code{AMADEUS\_SPILL\_THRESHOLD}, cujo default é 2.000.000
+de contextos.
+
+O shard da Wikipédia medido tem 26.451.966 bytes em disco e 13.057.656
+bytes de índice em RAM. O modelo v9 tem 68 shards e 736 MB. O GGUF tem
+1,2 GB. A memória é auditável: sabemos quanto custa cada contexto e quanto
+custa cada candidato.
+
+\begin{table}[H]
+\centering
+\caption{Orçamento de memória medido.}
+\label{tab:mem}
+\begin{tabular}{lr}
+\toprule
+Objeto & Tamanho \\
+\midrule
+\code{Token7} & 20 bytes \\
+\code{Slot} & 20 bytes \\
+\code{Candidate} & 6 bytes \\
+\code{CtxTable} em 200 mil contextos & 50 bytes/contexto \\
+\code{HashMap} antigo & 182 bytes/contexto \\
+\code{sentence} na Wikipédia & 38 bytes/contexto \\
+Índice do shard & 13.057.656 bytes \\
+Shard em disco & 26.451.966 bytes \\
+GGUF v9 & 1,2 GB \\
+Shards v9 & 736 MB, 68 arquivos \\
+\code{underworld.gguf} & 230 KB, 500 sequências PCFG \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{02-memoria.png}
+  \caption{Comparação entre a tabela em RAM e o shard em disco.
+  Fonte: \code{docs/diagramas/02-memoria.svg}.}
+  \label{fig:memoria}
+\end{figure}
+
+\subsection{Ordem de consulta e complexidade}
+
+\code{lookup\_ctx} consulta primeiro o \code{pending} (ainda em RAM),
+depois os shards via \code{mmap} e por fim a \code{table}. A ordem evita
+perder contexto recém-treinado. A consulta é \(O(1)\) no índice mais o
+custo de varrer os candidatos do contexto. A predição é
+\(O(\text{ordens} \times \text{candidatos})\), não \(O(\text{vocabulário})\),
+porque \code{prob\_lex\_fast\_with\_sum} percorre a distribuição esparsa.
+Essa é a diferença de custo que torna o modelo viável em CPU.
+
+\section{O modelo estatístico}
+\label{sec:modelo}
+
+\subsection{HyperCube}
+
+Um \code{HyperCube} é um mapa de contexto para distribuição do próximo
+\code{lex}. Ele guarda a tabela, o unigram, um vetor de lambdas por ordem,
+um peso de unigram, um \code{dim\_mask}, um eventual \code{top\_p}, os
+descontos KN opcionais, os lambdas por faixa e o estado de spill.
+
+A interpolação é Jelinek-Mercer:
+\begin{equation}
+P(w \mid h) = \lambda_0 P_{\mathrm{uni}}(w)
++ \sum_{n=1}^{N} \lambda_n P_n(w \mid h),
+\qquad \sum_{n=0}^{N}\lambda_n = 1.
+\label{eq:jm}
+\end{equation}
+O unigram é linear. O peso \(\lambda_0\) é tratado como
+\code{unigram\_weight}. O modelo não usa temperatura na avaliação de PPL;
+usa \code{explore=0}.
+
+\subsection{EM com oportunidade e piso}
+
+A atualização ingênua do EM atribui crédito a uma ordem mesmo quando ela
+não teve oportunidade de prever o token. A versão usada normaliza pelo
+número de oportunidades \(N_n\):
+\begin{equation}
+\lambda_n^{(t+1)}
+= \frac{1}{N_n}\sum_{i:\,n\le i}
+\frac{\lambda_n^{(t)} P_n(w_i \mid h_i)}
+{\sum_{m=0}^{N}\lambda_m^{(t)} P_m(w_i \mid h_i)}.
+\label{eq:em}
+\end{equation}
+O piso de Dirichlet soma \(0{,}02\) a cada peso antes da normalização.
+Sem essas correções, o EM colapsa para \([1,0,\ldots,0]\) em amostras
+pequenas. O probe sintético pré-correção terminava em
+\([1.0, 1.8\times10^{-11}, \ldots, 1\times10^{-45}, 0.0]\). Com
+normalização por oportunidade e piso, o mesmo probe estabiliza em
+\([0.4411, 0.1288, 0.0895, \ldots]\).
+
+\subsection{Lambdas em held-out e por faixa}
+
+O treino online estima lambdas em amostra. A avaliação honesta estima em
+held-out. Na Fase 1, o EM em held-out melhorou a IV de 466,99 para 457,75
+em um orçamento de 50 mil tokens. No orçamento de 300 mil, o mesmo
+procedimento piorou a IV de 786,47 para 806,17. A lição é que o EM em
+held-out não é ganho garantido.
+
+A resposta foi estimar um vetor por faixa de contagem: frequente
+(\(c \ge 100\)), média (\(10 \le c < 100\)) e rara (\(1 \le c < 10\)).
+A motivação é direta: a ordem alta ajuda a cabeça e não tem massa para
+ajudar a cauda. A Tabela~\ref{tab:bandas} mostra o resultado.
+
+\begin{table}[H]
+\centering
+\caption{Lambdas por faixa no clone da Fase 0, 300 mil tokens.}
+\label{tab:bandas}
+\begin{tabular}{lrr}
+\toprule
+Faixa & IV global & IV por faixa \\
+\midrule
+Agregado & 806,17 & 750,25 \\
+Frequente & 67,10 & 69,02 \\
+Média & 23.787 & 22.419 \\
+Rara & 363.004 & 209.694 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os vetores estimados começam assim: frequente
+\([0.6474, 0.0803, 0.0479, 0.0412, \ldots]\), média
+\([0.5081, 0.0930, 0.0654, 0.0590, \ldots]\), rara
+\([0.1960, 0.1113, 0.1013, 0.0996, \ldots]\). A faixa rara é mais plana:
+a palavra rara precisa de mais contexto, não de uma ordem dominante.
+
+\subsection{Suporte mínimo e poda de candidatos}
+
+\code{MIN\_SUPPORT} controla o peso de uma ordem. O suporte é
+\(\min(1, \text{soma}/N)\). Contextos de ocorrência única entram com peso
+reduzido. O default é 500. \code{MIN\_CAND} poda candidatos com contagem
+menor que o limiar; o default é 2,0. A Tabela~\ref{tab:sup} mostra a
+varredura.
+
+\begin{table}[H]
+\centering
+\caption{Varredura de \code{MIN\_SUPPORT} no clone de 300 mil tokens.}
+\label{tab:sup}
+\begin{tabular}{rrrrr}
+\toprule
+\code{MIN\_SUPPORT} & IV base & IV fatorado & IV por faixa & rara \\
+\midrule
+3 (antigo) & 695,27 & 461,21 & 966 & 207k \\
+100 & 604,31 & 389,86 & 717 & 156k \\
+200 & 601,62 & 394,06 & 679 & 132k \\
+500 (atual) & 606,02 & 408,97 & 634 & 125k \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O pico da base ocorre em 200. A métrica de produção, que inclui a faixa
+rara, prefere 500. O fatorado é sempre melhor que a cascata única, mas a
+diferença entre 100 e 500 fica no ruído.
+
+\subsection{Top-p}
+
+O top-p é um knob de geração. Ele corta a cauda de candidatos improváveis
+antes de amostrar. Não afeta PPL nem treino. Com \(p=0\), a densidade média
+é 1,11; com \(p=0{,}9\), cai para 1,05; com \(p=0{,}7\), cai para 1,02.
+A contagem de palavras raras por geração de 60 tokens permanece entre 33 e
+40, ou seja, cerca de 55\% a 67\%. O top-p não resolve o lastro.
+
+\subsection{Hierarquia de quatro níveis}
+
+A coerência de longo alcance não vem de um contexto de 128 bits gigante.
+Vem de quatro cubos independentes que trocam resumos.
+
+\begin{table}[H]
+\centering
+\caption{Níveis da hierarquia.}
+\label{tab:hier}
+\begin{tabular}{llll}
+\toprule
+Nível & Ordem & Prevê & Resumo \\
+\midrule
+\code{text} & 4 & resumo do parágrafo & não sobe \\
+\code{paragraph} & 64 & resumo da sentença & sobe para \code{text} \\
+\code{sentence} & 4 & resumo da oração & sobe para \code{paragraph} \\
+\code{clause} & 9 & próximo token & sobe para \code{sentence} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Cada oração é treinada como \([\text{resumo}, \text{tokens}]\). A geração
+desce de \code{text} até \code{clause} e sobe os resumos quando a
+pontuação fecha a unidade. O resumo é o token com função de raiz, ou o
+primeiro verbo, ou o primeiro substantivo. O custo é o de quatro tabelas,
+não o de um contexto quadrático.
+
+\subsection{T2, T3 e a cascata}
+
+T2 aprende concordância: dado o morfema e o estilo da cabeça e a classe
+corrente, prevê morfologia e estilo. T2+ interpola avô e cabeça com pesos
+\(0{,}4\) e \(0{,}6\). T3 faz seleção lexical em cinco níveis de fallback:
+\((morph, syn\_func, style)\), \((class, syn\_func, style)\),
+\((class, syn\_func)\), \((class, style)\) e \(class\). O fallback final
+é o candidato do CUBO.
+
+A amostragem coesa combina coesão de tópico e frequência. A SNN repondera
+a classe. A cascata é o que garante concordância depois do slot de classe.
+
+\subsection{Modelo fatorado}
+
+O \code{FactoredCube} mantém três visões da mesma distribuição:
+\begin{equation}
+P(\lex \mid h) = w_{\lex} P_{\lex}
++ w_{\mathrm{cls}} P_{\mathrm{cls}}
++ w_{\mathrm{mix}} P_{\mathrm{mix}},
+\label{eq:factored}
+\end{equation}
+com visões de ordem 4, 9 e 4 e máscaras de dimensão distintas. A
+formulação geral é a de modelos de linguagem fatorados
+\citep{bilmesKirchhoff2003,kirchhoff2008}. A \amadeus{} instancia um ponto
+com três visões e pesos aprendidos em held-out.
+
+O fatorado melhora a PPL. No ponto de operação, a IV é 408,97 contra
+606,02 da cascata única. Mas a geração sem SNN degenera em repetição. O
+resultado é um exemplo de que a melhor PPL não se traduz automaticamente
+em melhor texto.
+
+\subsection{SNN e GRAPH}
+
+O GRAPH é uma assinatura semântica de 32 bits por lexema, obtida por
+random indexing e SVD sobre co-ocorrência. A similaridade é medida por
+distância de Hamming, com limiar \(0{,}75\). A SNN é uma rede spiking LIF
+com sete saídas de classe gramatical, treinada por STDP:
+\begin{equation}
+\Delta w =
+\begin{cases}
+A_{+}\exp(\Delta t/\tau_{+}), & \text{se pré antes de pós},\\
+-A_{-}\exp(-\Delta t/\tau_{-}), & \text{se pós antes de pré}.
+\end{cases}
+\label{eq:stdp}
+\end{equation}
+Em held-out por artigo, ela atinge 73,06\% de top-1 contra 36,42\% da
+classe majoritária.
+
+A SNN não entra na PPL de cláusula. Ela repondera a seleção lexical
+apenas na geração. Essa separação é deliberada, mas é uma armadilha de
+leitura: um número alto de SNN não deve ser citado como melhora de PPL.
+
+\subsection{Geração}
+
+O \code{gerar} tem três caminhos, escolhidos nesta ordem: SNN, dois-fases
+e cascata. O default é SNN mais coesão. O dois-fases só é alcançado com
+\code{--sem-snn}. O \code{--continuar} retoma a geração no primeiro
+\code{lex == 0} até completar \(n\) tokens, com até 12 voltas. Se o sampler
+devolve 0 sem avançar, um ponto é injetado.
+
+O \code{--top-p} corta a cauda. O \code{AMADEUS\_SUBWORD=1} cola partes de
+continuação apenas se a forma concatenada existir no GGUF. A Figura~\ref{fig:geracao}
+resume o laço.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{03-geracao.png}
+  \caption{Fluxo de geração, do seed à descompilação. Fonte:
+  \code{docs/diagramas/03-geracao.svg}.}
+  \label{fig:geracao}
+\end{figure}
+
+\section{Treino e persistência}
+\label{sec:treino}
+
+\subsection{Corpus, limpeza e split}
+
+O corpus principal é a Wikipédia em português, com romances e narrativa
+Carolina como dados auxiliares. O \code{resample\_dump.py} faz uma
+amostragem uniforme sobre o dump de 2,82 milhões de páginas. A varredura
+completa encontrou 279.923 páginas elegíveis (9,9\%) e reservou 3.000
+delas, totalizando 3,42 milhões de palavras e 27 MB. A amostra não tem
+viés alfabético.
+
+O split é feito por artigo, com hash FNV-1a do nome do arquivo, semente 42
+e 10\% held-out. O held-out nunca entra em \code{grammar.train}. Ele
+estima lambdas por faixa e serve de referência para a avaliação. Split por
+frase vazaria contexto; split por artigo é a unidade correta.
+
+\subsection{Filtro de document frequency}
+
+O filtro de document frequency conta em quantos documentos cada palavra
+aparece. Repetição no mesmo documento conta 1. Só documentos de treino
+entram na contagem e no filtro; o held-out permanece intocado. A
+Tabela~\ref{tab:dfdist} mostra a distribuição.
+
+\begin{table}[H]
+\centering
+\caption{Custo do filtro de DF no corpus de treino.}
+\label{tab:dfdist}
+\begin{tabular}{rrr}
+\toprule
+Corte & Tipos removidos & Tokens removidos \\
+\midrule
+\(df < 2\) & 56,3\% & 2,97\% \\
+\(df < 3\) & 68,8\% & 4,32\% \\
+\(df < 5\) & 78,5\% & 6,11\% \\
+\(df < 10\) & 86,8\% & 9,09\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O corte escolhido é \(df \ge 3\): remove 68,8\% dos tipos pagando 4,3\%
+dos tokens. É a alavanca objetiva para a cauda rara. A implementação tem
+testes em \code{df\_tests} (3/3).
+
+\subsection{Pipeline de treino}
+
+O \code{train\_wikipedia} executa onze fases.
+
+\begingroup\small
+\begin{longtable}{p{0.08\textwidth}p{0.62\textwidth}p{0.22\textwidth}}
+\toprule
+Fase & O que faz & Persiste? \\
+\midrule
+\endhead
+1 & coleta textos, limpa, separa por artigo & não \\
+2 & cria o compilador único & léxico em memória \\
+3 & compila tokens & não \\
+4 & treina \code{TripleGrammar}: CUBO 4 níveis, T2, T3, fatorado & sim \\
+5 & constrói GRAPH via SVD & sim \\
+6 & mede métricas de treino & não \\
+7 & gera amostras e constrói SNN & sim \\
+7.5 & estima lambdas por faixa em held-out & sim \\
+8 & salva \code{.bin} e \code{.gguf} & sim \\
+9 & treina SNN com dados reais & não \\
+10 & treina STDP iterativo & não \\
+11 & self-play e retreino & não \\
+\bottomrule
+\caption{Fases do pipeline de treino.}
+\label{tab:fases}
+\end{longtable}
+\endgroup
+
+A lacuna honesta é que as fases 9 a 11 retreinam SNN e gramática depois
+do \code{save\_gguf} e não salvam de novo. O GGUF persistido é o estado da
+Fase 8, com a SNN treinada na Fase 7, não o self-play final.
+
+\subsection{Spill e shards}
+
+O treino usa \code{--spill-dir} para habilitar o spill nos quatro CUBOs.
+O flush acontece a cada \code{AMADEUS\_SPILL\_THRESHOLD} contextos, cujo
+default é 2.000.000. O \code{load\_gguf} migra o CUBO \code{clause} para
+disco quando há pelo menos 1.000.000 de contextos. O v9 tem 68 shards.
+
+A primeira tentativa de spill usou \code{/tmp} como tmpfs de 2 GB. Três
+spills encheram o tmpfs e o flush falhou no meio, com exit 101 sem log.
+A correção foi usar disco em \code{training/spills/} e tornar o limiar
+configurável. É um detalhe de engenharia, mas explica parte dos números
+antigos.
+
+\subsection{Formato GGUF}
+
+O GGUF é v3, com metadata que declara a arquitetura \code{amadeus} e a
+versão de formato 5. Os tensores são F32 e cada seção é alinhada a 4 bytes.
+
+\begingroup\small
+\begin{longtable}{p{0.34\textwidth}p{0.56\textwidth}}
+\toprule
+Seção & Conteúdo \\
+\midrule
+\endhead
+\code{lexicon.forms} & forma canônica por id \\
+\code{amadeus.lexicon.all} & todas as formas, \code{forma\textbackslash tid\textbackslash tmorph} \\
+\code{lexicon.roots} & raízes \\
+\code{graph.data} & assinatura semântica \\
+\code{lex\_to\_class.data} & classe por lexema \\
+\code{t2.head/gparent/class} & concordância \\
+\code{t3.exact/css/cs/cst/class} & cascata lexical \\
+\code{cubo.*.blob} & CUBOs hierárquicos: \code{clause}, \code{sentence}, \code{paragraph} e \code{text} \\
+\code{factored.*.blob} & visões fatoradas: \code{lex}, \code{cls} e \code{mix} \\
+\code{snn.*} & sinapses \code{ih}, \code{ho} e rótulos de saída \\
+\bottomrule
+\caption{Seções do GGUF.}
+\label{tab:gguf}
+\end{longtable}
+\endgroup
+
+\subsection{CUBO blob e shard}
+
+O CUBO blob v2 guarda versão, número de contextos e, para cada contexto,
+a chave, a soma e os candidatos. Depois vêm o unigram, os lambdas e,
+opcionalmente, as bandas. O shard v3 começa com \code{AMDSHRD3} e guarda
+candidatos de 6 bytes. O v2 ainda é lido e convertido para um buffer
+interno na primeira consulta.
+
+\subsection{Variáveis de ambiente}
+
+\begingroup\small
+\begin{longtable}{p{0.28\textwidth}p{0.16\textwidth}p{0.40\textwidth}}
+\toprule
+Variável & Default & Efeito \\
+\midrule
+\endhead
+\code{AMADEUS\_SUBWORD} & desligado & subword no treino e no prompt \\
+\code{AMADEUS\_MIN\_DF} & 0 & filtra palavras com DF menor que N \\
+\code{AMADEUS\_MIN\_SUPPORT} & 500 & peso cheio só para suporte maior ou igual a N \\
+\code{AMADEUS\_MIN\_CAND} & 2,0 & poda candidatos com contagem menor que N \\
+\code{AMADEUS\_SPILL\_THRESHOLD} & 2.000.000 & contextos por flush \\
+\code{AMADEUS\_KN\_DISCOUNT} & 0,0 & desconto KN absoluto, 0 desliga \\
+\code{AMADEUS\_KN\_MOD} & desligado & KN modificado, medido pior \\
+\code{AMADEUS\_KN\_CONT} & desligado & continuação KN, medida pior \\
+\code{AMADEUS\_FREEZE\_LAMBDA} & desligado & não estima lambdas no treino online \\
+\code{AMADEUS\_UNIGRAM\_WEIGHT} & conforme o modelo & peso do unigram \\
+\code{AMADEUS\_TEMP\_BAND} & desligado & temperatura por faixa \\
+\code{AMADEUS\_EXTRA\_ROOTS} & nenhum & arquivo de raízes extra \\
+\bottomrule
+\caption{Variáveis de ambiente do caminho de produção.}
+\label{tab:env}
+\end{longtable}
+\endgroup
+
+\section{Protocolo experimental}
+\label{sec:protocolo}
+
+\subsection{Corpus e versões}
+
+As medições foram feitas em versões sucessivas do corpus e do modelo. A
+Tabela~\ref{tab:versoes} resume o que mudou. A comparação entre versões
+nem sempre é par-a-par, porque o corpus e o vocabulário mudam. O texto
+sempre indica a versão.
+
+\begin{table}[H]
+\centering
+\caption{Versões principais do modelo.}
+\label{tab:versoes}
+\begin{tabular}{lll}
+\toprule
+Versão & Mudança principal & Uso neste artigo \\
+\midrule
+Fase 0 & CUBO ordem 9, sem poda & diagnóstico inicial \\
+Fase 1 & poda, unigram linear, lex 24 bits & correção de base \\
+uniforme & resample sem viés alfabético & comparação com KN \\
+v5a/v5b & IDs únicos no \code{underworld/} & custo da correção \\
+v7/v7c & subword versus controle & resultado negativo \\
+v8 & corpus sem IDs Carolina & base da Fase 7 \\
+v9 & DF \(df \ge 3\) & modelo de produção \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Perplexidade}
+
+A avaliação principal usa o clone controlado da Fase 0: 300 mil tokens de
+treino, 60 mil tokens de ablação e perplexidade por palavra. O
+\code{mede\_fase0} recompila o clone e avalia o modelo treinado, não o
+GGUF carregado. Isso é uma limitação de interpretação que declaramos na
+Seção~\ref{sec:limitacoes}.
+
+A PPL sobre todas as palavras inclui OOV com piso \(1\times10^{-12}\) e
+explode. A comparação justa é em IV. A PPL por palavra reconstrói a forma
+a partir de \((\lex,\morph)\) e é a métrica que permite comparar
+tokenizações diferentes.
+
+\subsection{Baselines}
+
+Os baselines de superfície são um linear de ordem até 3, um unigram e um
+Kneser-Ney 5-grama com \(D=0{,}75\). O KN é uma implementação de
+referência, não a forma modificada completa. O objetivo é ter um controle
+honesto, não um adversário de ponta.
+
+\subsection{Geração}
+
+As medições de geração usam prompts fixos, semente 7, e reportam
+densidade lexical e contagem de palavras raras. A densidade é
+\(\text{tokens novos} / \text{palavras}\), excluindo pontuação e
+continuações. O lastro é a faixa de contagem unigram: frequente
+(\(\ge 100\)), média (10 a 99), rara (1 a 9) e fora (0). A contagem média
+também é reportada.
+
+O prompt dourado é \code{"o Brasil é um país grande"}. Ele foi escolhido
+porque contém palavras de classe fechada e nomes próprios, e porque expõe
+OOV. A fumaça reporta quantas das seis palavras estão no léxico.
+
+\subsection{SNN}
+
+A SNN é avaliada por top-1 de classe gramatical em held-out por artigo. A
+classe majoritária é o controle. O número de treino não é reportado como
+resultado, porque a entrada codifica a própria classe e infla o top-1.
+
+\subsection{Reprodutibilidade}
+
+Os comandos estão no Apêndice~\ref{app:reproducao}. A mesma semente
+produz a mesma saída entre processos. Os testes de biblioteca somam 16/16
+em \code{cargo test --release --lib}. Os testes de regressão cobrem GGUF
+roundtrip, shard parity, geração de shards, chave canônica, lambdas que
+somam 1 e bandas que não colapsam.
+
+\section{Resultados}
+\label{sec:resultados}
+
+\subsection{Primeira medição: AMADEUS versus KN}
+
+A Tabela~\ref{tab:fase0} mostra a primeira medição, antes das correções da
+Fase 1. O AMADEUS perdia para o KN por cerca de 5 vezes no léxico e 8
+vezes na palavra. O OOV sozinho não explicava: mesmo em IV, o contexto
+conjuntivo era mais esparso que um 5-grama de superfície.
+
+\begin{table}[H]
+\centering
+\caption{Baselines e AMADEUS na Fase 0, 300 mil tokens.}
+\label{tab:fase0}
+\begin{tabular}{lrr}
+\toprule
+Modelo & PPL (all) & PPL (IV) \\
+\midrule
+Linear ordem até 3 & 19.280,06 & 1.580,65 \\
+Kneser-Ney 5-grama & 10.005,77 & 747,95 \\
+Unigram & 18.711,00 & 1.527,54 \\
+AMADEUS léxico & 20.011,29 & 3.820,62 \\
+AMADEUS palavra &  & 6.038,67 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os lambdas da Fase 0 somavam 1 e não tinham subnormal. As ordens 1 a 3
+concentravam 41,5\% da massa; as ordens 4 a 9 ainda tinham 58\%. Esse viés
+residual do EM em amostra foi corrigido depois.
+
+\subsection{Ablação das dimensões}
+
+A Tabela~\ref{tab:ablacao} mostra o efeito de desligar cada dimensão do
+\code{pack8d} no orçamento de 60 mil tokens. O resultado é o diagnóstico
+mais importante da Fase 0.
+
+\begin{table}[H]
+\centering
+\caption{Ablação de dimensões do \code{pack8d}, 60 mil tokens. Delta
+negativo significa que desligar melhora a IV.}
+\label{tab:ablacao}
+\begin{tabular}{lrr}
+\toprule
+Dimensão desligada & IV & Delta \\
+\midrule
+Base & 60.642,04 & 0 \\
+\code{clause} & 25.278,01 & -35.364 \\
+\code{syn\_bin} & 51.740,67 & -8.901 \\
+\code{orth} & 59.953,95 & -688 \\
+\code{syn\_func} & 60.398,86 & -243 \\
+\code{graph} & 60.749,57 & +107 \\
+\code{morph} & 60.642,04 & 0 \\
+\code{lex} & 60.642,04 & 0 \\
+\code{punct} & 60.642,04 & 0 \\
+\code{style} & 60.642,04 & 0 \\
+\code{phonetic} & 60.642,04 & 0 \\
+\code{semantic} & 60.642,04 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Seis de onze dimensões são individualmente redundantes. Isso não significa
+que sejam inúteis; significa que as restantes já identificam o token. A
+redundância individual não é irrelevância conjunta. \code{clause} e
+\code{syn\_bin} prejudicam porque adicionam esparsidade sem densidade. O
+\code{graph} é a única dimensão com custo positivo: desligar piora a IV em
+107.
+
+\subsection{Fase 1: o salto e o seu preço}
+
+As correções da Fase 1 foram poda de candidatos raros, unigram linear,
+\code{lex} de 24 bits e lambdas estimados em held-out. A IV do léxico caiu
+de 3.820,62 para 444,65, e a PPL por palavra caiu de 6.038,67 para 703,69.
+O AMADEUS passou de 8 vezes pior que o KN para ligeiramente melhor na
+palavra (704 contra 747).
+
+O salto não veio de uma ideia nova. Veio de remover hapax de contexto
+único e de corrigir a escala do unigram. É um exemplo de que a memória
+explícita só funciona quando a poda está calibrada. Sem poda, a tabela
+guarda ruído e a interpolação não consegue distinguir sinal de acaso.
+
+\subsection{O corpus uniforme e o custo dos IDs}
+
+O corpus original tinha viés alfabético. O resample uniforme melhorou a
+generalização. A Tabela~\ref{tab:uniforme} mostra a comparação.
+
+\begin{table}[H]
+\centering
+\caption{Modelo no corpus uniforme, 300 mil tokens.}
+\label{tab:uniforme}
+\begin{tabular}{lr}
+\toprule
+Métrica & Valor \\
+\midrule
+AMADEUS IV & 524,36 \\
+AMADEUS palavra IV & 713,29 \\
+KN5 IV & 755,29 \\
+Fatorado IV & 322,49 \\
+SNN top-1 & 78,92\% \\
+Classe majoritária & 38,26\% \\
+Prompt dourado & 6/6 \\
+Top-1000 \code{lex\_forms} & 842/1000 \\
+Top-1000 \code{lexicon.all} & 987/1000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O AMADEUS voltou a bater o KN na palavra (713 contra 755). O fatorado
+ficou em 0,61 vezes a chave única. O \code{lexicon.all} perdeu 13 itens
+por artefatos de wikitexto, não por falta de cobertura em português.
+
+Depois da correção dos IDs do \code{underworld/}, a PPL subiu para 761,55
+e a palavra para 1018,27. O modelo passou a perder para o KN. A
+Tabela~\ref{tab:ids} já mostrou o contraste. O número de 524 era
+artificialmente bom porque fundia lemas distintos. O número de 761 é o
+número honesto para aquele corpus.
+
+Essa sequência é uma advertência metodológica. Uma métrica isolada pode
+premiar um bug. O artigo prefere o número pior e a interpretação correta.
+
+\subsection{KN negativo}
+
+A Tabela~\ref{tab:kn} resume três tentativas de Kneser-Ney. Nenhuma
+melhorou o default.
+
+\begin{table}[H]
+\centering
+\caption{Tentativas de KN no clone da Fase 0.}
+\label{tab:kn}
+\begin{tabular}{lrrr}
+\toprule
+Configuração & Base IV & Fatorado IV & Por faixa IV \\
+\midrule
+Sem KN & 524,36 & 322,49 & 750,25 \\
+KN absoluto \(D=0{,}5\) & 534,96 & 337,40 & 766,30 \\
+KN modificado & 621,36 & 435,20 & 656,54 \\
+KN continuação & 614,22 & 408,97 & 641,02 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O KN modificado estimou descontos \(D_1=0{,}806\), \(D_2=1{,}000\) e
+\(D_{3+}=1{,}000\), saturados no clamp. O histograma é degenerado: a
+maioria das entradas tem contagem 1, e as razões explodem. O desconto
+próximo de 1 destrói a massa dos candidatos raros, justo a faixa que ele
+deveria ajudar. A forma completa com shards fica como refinamento futuro,
+não como troca do default.
+
+\subsection{MIN\_SUPPORT e o ponto de operação}
+
+A varredura completa está no Apêndice~\ref{app:sup}. O pico da base é 200,
+mas a métrica de produção prefere 500 porque a faixa rara melhora. O
+fatorado é melhor que a cascata em todos os pontos. A escolha de 500 é uma
+decisão de produto, não uma lei.
+
+\subsection{Filtro de document frequency e v9}
+
+O filtro de DF foi o maior ganho da Fase 7. A Tabela~\ref{tab:df} mostra o
+efeito no held-out.
+
+\begin{table}[H]
+\centering
+\caption{Efeito do filtro de DF no held-out.}
+\label{tab:df}
+\begin{tabular}{lrrr}
+\toprule
+Métrica & v8 (sem filtro) & v9 (\(df \ge 3\)) & Variação \\
+\midrule
+PPL\_lex & 4.963,52 & 4.805,51 & -3,2\% \\
+PPL\_lex IV & 608,54 & 576,07 & -5,3\% \\
+PPL\_palavra IV & 1.375,49 & 1.270,67 & -7,6\% \\
+PPL\_palavra reconstruída IV & 2.566,63 & 2.411,76 & -6,0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O ganho médio é modesto. O ganho na cauda é o que importa: a contagem de
+palavras raras por geração de 60 tokens caiu de 32 a 40 (cerca de 64\%)
+para 20 a 30 (cerca de 43\%). A faixa média subiu. A densidade ficou no
+mesmo patamar.
+
+O v9 também melhorou a fumaça: prompt 6/6, top-1000 700/1000 em
+\code{lex\_forms} e 996/1000 em \code{lexicon.all}. As quatro formas
+removidas pelo DF foram \code{murayama}, \code{avalanchas}, \code{blons}
+e \code{chincha}.
+
+\begin{table}[H]
+\centering
+\caption{Geração no v8 e no v9, 60 tokens, 5 repetições, semente 7.}
+\label{tab:geracao-df}
+\begin{tabular}{lrrrr}
+\toprule
+Versão & Densidade & Frequente & Média & Rara \\
+\midrule
+v8 & 1,07 a 1,13 & 6 a 9 & 6 a 15 & 32 a 40 \\
+v9 & 1,00 a 1,11 & 7 a 12 & 20 a 26 & 20 a 30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Subpalavra}
+
+A Tabela~\ref{tab:subword} mostra o contraste entre o subword e o controle
+sem subword, com a mesma mistura de corpus.
+
+\begin{table}[H]
+\centering
+\caption{Subword versus controle.}
+\label{tab:subword}
+\begin{tabular}{lrr}
+\toprule
+Métrica & v7 (subword) & v7c (controle) \\
+\midrule
+\code{lex\_forms} & 228.752 & 218.192 \\
+Prompt 6/6 & 6/6 & 6/6 \\
+Top-1000 \code{lex\_forms} & 696 & 836 \\
+Top-1000 \code{lexicon.all} & 1000 & 1000 \\
+GGUF & 1,3 GB & 1,2 GB \\
+PPL palavra reconstruída & 2567 & 1433 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O subword aumenta a densidade e reduz a taxa de opacas de 94,6\% para
+85,1\%, mas piora a PPL por palavra reconstruída. O controle tem mais
+palavras-razão no \code{lex\_forms} (836 contra 696). A cobertura total é
+igual porque as partes contam como cobertura. O subword continua opt-in.
+
+\subsection{SNN}
+
+A SNN tem 73,06\% de top-1 contra 36,42\% da majoritária. O número é
+honesto: held-out por artigo, sem inflação de treino. A SNN não entra na
+PPL. Ela é um módulo de geração.
+
+\subsection{Top-p}
+
+A Tabela~\ref{tab:topp} mostra o efeito do top-p no v8.
+
+\begin{table}[H]
+\centering
+\caption{Top-p no v8, 60 tokens, 3 repetições.}
+\label{tab:topp}
+\begin{tabular}{rrrr}
+\toprule
+Top-p & Densidade & Rara (contagem) & Contagem média \\
+\midrule
+0 (off) & 1,07 a 1,11 & 33 a 40 & 2.210 a 8.193 \\
+0,9 & 1,05 a 1,09 & 32 a 38 & 653 a 15.349 \\
+0,7 & 1,02 a 1,05 & 36 a 39 & 3.961 a 6.266 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A densidade cai, mas a fração rara não cai. O resultado é negativo para a
+hipótese de que o sampler resolve o lastro. A origem é o corpus, não a
+cauda da distribuição condicional.
+
+\subsection{Determinismo e testes}
+
+O mesmo \code{--seed} produz a mesma saída entre processos. A correção
+ordenou três pontos que varriam \code{HashMap}: o léxico do prompt, a
+amostragem de T2 e a amostragem coesa. O teste
+\code{reproducibilidade\_tests} verifica que ordens de inserção opostas
+produzem a mesma amostra. A suíte de biblioteca passa 16/16.
+
+\subsection{Exemplos qualitativos}
+
+A Tabela~\ref{tab:exemplos} reproduz exemplos dos documentos internos. Eles
+não são uma avaliação literária. Servem para mostrar o tipo de erro que as
+métricas capturam.
+
+\begin{table}[H]
+\centering
+\caption{Exemplos qualitativos registrados.}
+\label{tab:exemplos}
+\begin{tabular}{p{0.22\textwidth}p{0.68\textwidth}}
+\toprule
+Configuração & Saída \\
+\midrule
+Fase 0, sem SNN & \code{É país altar-mor ocupada tório- uruguai desembarcam `` sempre participaram} \\
+Fase 0, com SNN & \code{É país anabólicas reações expandi-lo semiclandestina drummond fotocópia} \\
+Dois-fases, v9 & \code{3 aa seu 00 pronome extra \} foram nestoriano de com declarou de posey pequena = cuba da dos de cabrera tinha os é sur diretor das.} \\
+v7, subword & \code{...aptaspl bazhan girar um ldfing lsiantes} \\
+v7c, controle & \code{...patetice disparado iniciação sanitarium} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Os exemplos mostram três coisas. Primeiro, a SNN muda a distribuição a
+partir do terceiro token. Segundo, o modo dois-fases sem SNN degenera em
+repetição e markup. Terceiro, o subword cola partes que nem sempre são
+palavras. Nenhuma dessas saídas é boa o suficiente para produção sem
+curadoria.
+
+\subsection{Resumo dos achados}
+
+A Tabela~\ref{tab:achados} consolida os achados com a direção do efeito.
+
+\begin{table}[H]
+\centering
+\caption{Achados medidos e direção.}
+\label{tab:achados}
+\begin{tabular}{p{0.58\textwidth}p{0.3\textwidth}}
+\toprule
+Achado & Direção \\
+\midrule
+Poda de candidatos e unigram linear & grande ganho \\
+IDs únicos versus colisão & número honesto pior \\
+\code{MIN\_SUPPORT=500} na métrica por faixa & ganho \\
+Lambdas por faixa & ganho na cauda \\
+Fatorado em PPL & ganho \\
+Fatorado em geração sem SNN & perda \\
+DF \(df \ge 3\) & ganho médio e na cauda \\
+Subword como default & perda \\
+KN absoluto, modificado e continuação & perda \\
+Top-p para lastro & neutro \\
+SNN em PPL & não se aplica \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussão}
+\label{sec:discussao}
+
+\subsection{O que a memória compra}
+
+A memória compra três coisas. Primeiro, endereçabilidade: cada contexto tem
+um custo e uma política de acesso. Segundo, auditabilidade: podemos dizer
+quantos contextos existem, quantos candidatos cada um tem e quanto isso
+custa em bytes. Terceiro, poda: podemos remover hapax e contextos de
+suporte baixo sem retreinar uma rede.
+
+O ganho de PPL da Fase 1 mostra que a poda é parte do modelo, não um
+detalhe de implementação. O ganho de DF mostra que a poda do corpus é
+outra alavanca. A memória não é só armazenar; é escolher o que não
+armazenar.
+
+\subsection{O que a memória não compra}
+
+A memória não compra automaticamente coesão de longo alcance. A hierarquia
+ajuda, mas a geração ainda deriva. A memória não compra morfologia: 95\%
+das formas continuam opacas, e o Morfessor melhora pouco. A memória não
+compra uma boa tokenização: o subword piora a PPL reconstruída. A memória
+não compra um sampler melhor: o top-p não move a cauda.
+
+Também não compra uma comparação vencida. O modelo perde para o KN em
+alguns regimes e ainda não foi comparado a um transformer pequeno. A
+posição é sobre o potencial do orçamento, não sobre um placar.
+
+\subsection{Por que a cauda é decisiva}
+
+A cauda é decisiva porque é onde a memória deveria fazer diferença. A
+cabeça é fácil: palavras frequentes aparecem em muitos contextos e o
+unigram já acerta boa parte. A cauda é difícil: cada palavra rara tem
+poucos contextos, e a contagem é ruidosa. Um modelo que só melhora a
+cabeça não está usando memória de forma interessante.
+
+O DF é a prova de conceito. Ele remove 68,8\% dos tipos e paga 4,3\% dos
+tokens. A PPL média cai 5,3\%, mas a fração rara cai de 64\% para 43\%.
+É o tipo de troca que a tese prevê: gastar memória no que se repete.
+
+\subsection{Implicações de projeto}
+
+Para quem constrói modelos em CPU, a lição é que o orçamento de memória
+precisa ser tratado como cidadão de primeira classe. Não adianta aumentar
+o vocabulário se a tabela não cabe. Não adianta aumentar a ordem se o
+contexto nunca se repete. Não adianta medir a PPL média se a cauda é o
+produto.
+
+A segunda lição é que a avaliação precisa ser cética. A PPL de 444 da
+Fase 1 era um bug. O número de 761 é pior, mas é o número que descreve o
+modelo. O artigo prefere o número pior com a interpretação correta.
+
+\section{Resultados negativos}
+\label{sec:negativos}
+
+Uma posição que só mostra vitórias não é uma posição, é propaganda. Esta
+seção lista o que foi tentado e não funcionou.
+
+\begingroup\small
+\begin{longtable}{p{0.22\textwidth}p{0.4\textwidth}p{0.28\textwidth}}
+\toprule
+Tentativa & Resultado & Decisão \\
+\midrule
+\endhead
+Subword como default & PPL reconstruída 2567 contra 1433 & opt-in \\
+KN absoluto \(D=0{,}5\) & 524 para 535 & opt-in, default off \\
+KN modificado & 606 para 621 & opt-in, default off \\
+KN continuação & 606 para 614 & opt-in, default off \\
+Top-p como solução do lastro & densidade cai, rara não cai & knob \\
+Fatorado como default & geração sem SNN degenera & opt-in \\
+Morfessor extra sem cobertura & 704 para 695 & ganho pequeno \\
+\bottomrule
+\caption{Tentativas negativas ou de ganho marginal.}
+\label{tab:negativos}
+\end{longtable}
+\endgroup
+
+O valor desses resultados é negativo no sentido literal: eles eliminam
+hipóteses. Um artigo futuro não precisa repetir o KN absoluto neste
+regime. Pode atacar a forma completa com shards ou aceitar que o JM por
+faixa é o ponto.
+
+\section{Ameaças à validade}
+\label{sec:limitacoes}
+
+\begin{itemize}[leftmargin=1.6em,itemsep=0.25em]
+  \item \textbf{Um corpus, um idioma.} As medições são em português. Não
+  sabemos se o efeito de memória se mantém em inglês ou em corpus
+  multilíngue.
+  \item \textbf{Uma rodada.} Os números não têm múltiplas sementes nem
+  intervalos de confiança. A reprodutibilidade por semente existe, mas a
+  estabilidade estatística não foi medida.
+  \item \textbf{Sem baseline externo.} Não há transformer pequeno treinado
+  no mesmo corpus. A comparação atual é contra n-gram e contra ablações
+  internas.
+  \item \textbf{PPL in-vocabulário.} A métrica exclui OOV e não substitui
+  uma avaliação de texto.
+  \item \textbf{Clone controlado.} O \code{mede\_fase0} recompila o clone e
+  avalia o modelo treinado, não o GGUF carregado. O número é honesto para a
+  arquitetura, mas não é uma avaliação do artefato final.
+  \item \textbf{Fases 9 a 11 não são persistidas.} O pipeline treina SNN e
+  faz self-play depois de salvar o GGUF, e não salva de novo. O artefato
+  final não contém o estado final do treino.
+  \item \textbf{Modelo de demonstração.} O \code{underworld.gguf} é um teste
+  de fumaça PCFG, não um modelo de produção.
+  \item \textbf{Tokenização do prompt.} O gerador monta o léxico do prompt a
+  partir do GGUF, não do \code{Compiler} completo. A segmentação pode
+  divergir da usada no treino.
+  \item \textbf{Qualidade subjetiva.} A avaliação de ``texto bom'' é do
+  usuário. O artigo mede densidade, lastro e PPL, não literatura.
+\end{itemize}
+
+\section{Agenda e conclusão}
+\label{sec:agenda}
+
+A tese ainda não está provada. O que existe é uma arquitetura que funciona
+em CPU, com números reprodutíveis, e um conjunto de resultados negativos
+que delimitam o problema. Para fechar o argumento, faltam quatro passos.
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=0.3em]
+  \item \textbf{Concluir a \amadeus.} Filtrar números, códigos e ISBN do
+  corpus; limpar markup residual; persistir o estado depois das Fases 9 a
+  11. Sem isso, o artefato final não representa o treino completo.
+  \item \textbf{Baseline externo.} Treinar um transformer pequeno e um
+  n-gram no mesmo corpus, com o mesmo split por artigo e o mesmo
+  vocabulário. Reportar PPL, cauda rara e custo de memória.
+  \item \textbf{Múltiplas sementes.} Repetir as medições principais com
+  pelo menos cinco sementes e reportar intervalos de confiança.
+  \item \textbf{Lei de escala de memória.} Variar o orçamento de memória
+  por contexto e medir a curva de PPL contra bytes. O objetivo é encontrar
+  o joelho da curva, não apenas um ponto.
+\end{enumerate}
+
+A posição pode ser resumida em uma frase: um modelo de linguagem não
+precisa lembrar de tudo, mas precisa saber onde a memória está e quanto
+custa. A \amadeus{} é uma prova de existência de que essa memória pode ser
+explícita, auditável e barata o suficiente para rodar em CPU. O próximo
+artigo precisa mostrar se ela também é suficiente.
+
+\appendix
+
+\section{Varredura completa de MIN\_SUPPORT}
+\label{app:sup}
+
+\begin{table}[H]
+\centering
+\caption{Varredura de \code{MIN\_SUPPORT} no clone de 300 mil tokens.}
+\begin{tabular}{rrrrr}
+\toprule
+\code{MIN\_SUPPORT} & IV base & IV fatorado & IV por faixa & rara \\
+\midrule
+1,5 & 725,58 & 481,44 & 1016 & 214k \\
+3,0 (antigo) & 695,27 & 461,21 & 966 & 207k \\
+5 & 672,47 & 444,09 & 923 & 200k \\
+8 & 653,89 & 429,08 & 883 & -- \\
+12 & 640,37 & 417,53 & 850 & -- \\
+15 & 633,98 & 411,87 & 834 & -- \\
+20 & 626,84 & 405,42 & 813 & -- \\
+30 & 618,65 & 398,12 & 787 & -- \\
+50 & 611,10 & 392,13 & 756 & -- \\
+100 & 604,31 & 389,86 & 717 & 156k \\
+200 & 601,62 & 394,06 & 679 & -- \\
+350 & 603,19 & -- & 650 & 132k \\
+500 (atual) & 606,02 & 408,97 & 634 & 125k \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reprodução}
+\label{app:reproducao}
+
+Os comandos assumem o repositório na raiz e os binários compilados em modo
+release.
+
+\begin{verbatim}
+# PPL held-out no clone controlado
+AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
+AMADEUS_MIN_DF=3 ./target/release/mede_fase0 \
+  --max-train-tokens 300000 --ablate-tokens 60000 \
+  --wiki-dir training/wikipedia_resampled \
+  --gguf training/wikipedia_v9.gguf
+
+# geracao com densidade e lastro
+AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
+./target/release/gerar --modelo training/wikipedia_v9.gguf \
+  --shards training/spills/v9 --continuar --n 60 --reps 5 --seed 7 \
+  "o Brasil e um pais grande"
+
+# determinismo
+for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
+  --modelo training/wikipedia_v9.gguf --shards training/spills/v9 \
+  --continuar --n 40 --reps 2 --seed 7 "o Brasil e um pais grande" \
+  2>&1 | md5sum; done
+
+# testes
+cargo test --release --lib
+cargo check --all-targets
+\end{verbatim}
+
+\section{Glossário}
+
+\begin{description}[leftmargin=1.6em,itemsep=0.2em]
+  \item[IV] perplexidade in-vocabulário, restrita a alvos vistos no treino.
+  \item[CUBO] tabela de contextos que prediz o próximo \code{lex}.
+  \item[pack8d] empacotamento de um token em 128 bits.
+  \item[spill] migração de contextos da RAM para shards em disco.
+  \item[DF] document frequency, número de documentos em que uma palavra aparece.
+  \item[SNN] rede spiking de sete saídas de classe gramatical.
+  \item[GRAPH] assinatura semântica de 32 bits por lexema.
+  \item[T2/T3] tabelas de concordância e seleção lexical.
+  \item[fatorado] modelo com três visões da mesma distribuição.
+\end{description}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}
