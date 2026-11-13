@@ -46,9 +46,9 @@ e por uma representação morfológica de 20 bytes. O texto descreve a
 arquitetura, a matemática, o protocolo de avaliação e as medições já
 obtidas em corpus português. A contribuição principal não é um número
 isolado de perplexidade, mas uma leitura de por que a memória muda a curva
-de escala e de por que a cauda rara é o teste decisivo. Também relatamos os
-resultados negativos, porque eles delimitam o que a memória não compra.
-Não alegamos superioridade sobre transformers. Alegamos que, no regime de
+de escala e de por que a cauda rara é o teste decisivo. Também se relatam
+os resultados negativos, porque eles delimitam o que a memória não compra.
+Não se alega superioridade sobre transformers. Alega-se que, no regime de
 baixo recurso, o orçamento de memória é o gargalo central e que a
 perplexidade agregada esconde o problema que importa. Esta é uma versão
 0.2, deliberadamente incompleta.
@@ -63,7 +63,7 @@ Este é um rascunho de posição, não um artigo final. Os números marcados
 como medidos vêm dos documentos internos do repositório e dos binários de
 avaliação; as lacunas estão declaradas na Seção~\ref{sec:limitacoes}.
 Faltam baselines externos, múltiplas sementes e a conclusão da própria
-\amadeus. O título é mantido como está por decisão do autor.
+\amadeus. O título é mantido como está.
 
 \tableofcontents
 
@@ -83,8 +83,8 @@ A tese deste artigo é que essa escolha não é uma curiosidade de
 implementação. Ela muda o regime de escala. Quando o orçamento é uma CPU e
 poucos gigabytes, memória endereçável e representação morfológica podem
 comprar mais perplexidade do que parâmetros densos. O argumento é de
-posição: não pretendemos provar que a \amadeus{} vence um transformer no
-mesmo corpus, porque essa comparação ainda não foi feita. Pretendemos
+posição: não se pretende provar que a \amadeus{} vence um transformer no
+mesmo corpus, porque essa comparação ainda não foi feita. Pretende-se
 mostrar por que a comparação vale a pena e quais medições já sustentam a
 hipótese.
 
@@ -215,10 +215,10 @@ ponto é justamente a tensão entre essas duas coisas.
 
 \subsection{Definições}
 
-Chamamos de \emph{memória} o conjunto de estruturas que o modelo consulta
+Chama-se de \emph{memória} o conjunto de estruturas que o modelo consulta
 para condicionar a próxima predição, incluindo tabelas de contexto,
 contagens, resumos hierárquicos, assinaturas semânticas e pesos de
-interpolação. Chamamos de \emph{capacidade} a quantidade de informação
+interpolação. Chama-se de \emph{capacidade} a quantidade de informação
 útil que o modelo consegue recuperar por byte de memória. O \emph{orçamento}
 é o custo total em bytes e o custo de acesso em tempo.
 
@@ -271,7 +271,7 @@ A média da perplexidade pode melhorar sem que o modelo aprenda a cauda
 rara. Um modelo que só acerta a cabeça da distribuição de Zipf
 \citep{zipf1949} não resolve o problema que motiva a memória. A cauda
 segue a Lei de Heaps \citep{heaps1978,chacomaZanette2020,fontclos2013}.
-Por isso, avaliamos a fração de palavras raras na geração e a perplexidade
+Por isso, avalia-se a fração de palavras raras na geração e a perplexidade
 por faixa de contagem, não apenas o número agregado.
 
 O suporte é o mais forte dos três. Na versão v5b, a IV por faixa era 104
@@ -660,7 +660,7 @@ de contextos.
 
 O shard da Wikipédia medido tem 26.451.966 bytes em disco e 13.057.656
 bytes de índice em RAM. O modelo v9 tem 68 shards e 736 MB. O GGUF tem
-1,2 GB. A memória é auditável: sabemos quanto custa cada contexto e quanto
+1,2 GB. A memória é auditável: sabe-se quanto custa cada contexto e quanto
 custa cada candidato.
 
 \begin{table}[H]
@@ -1098,7 +1098,7 @@ v9 & DF \(df \ge 3\) & modelo de produção \\
 A avaliação principal usa o clone controlado da Fase 0: 300 mil tokens de
 treino, 60 mil tokens de ablação e perplexidade por palavra. O
 \code{mede\_fase0} recompila o clone e avalia o modelo treinado, não o
-GGUF carregado. Isso é uma limitação de interpretação que declaramos na
+GGUF carregado. Isso é uma limitação de interpretação declarada na
 Seção~\ref{sec:limitacoes}.
 
 A PPL sobre todas as palavras inclui OOV com piso \(1\times10^{-12}\) e
@@ -1468,9 +1468,9 @@ SNN em PPL & não se aplica \\
 \subsection{O que a memória compra}
 
 A memória compra três coisas. Primeiro, endereçabilidade: cada contexto tem
-um custo e uma política de acesso. Segundo, auditabilidade: podemos dizer
+um custo e uma política de acesso. Segundo, auditabilidade: sabe-se
 quantos contextos existem, quantos candidatos cada um tem e quanto isso
-custa em bytes. Terceiro, poda: podemos remover hapax e contextos de
+custa em bytes. Terceiro, poda: remove-se hapax e contextos de
 suporte baixo sem retreinar uma rede.
 
 O ganho de PPL da Fase 1 mostra que a poda é parte do modelo, não um
@@ -1549,7 +1549,7 @@ faixa é o ponto.
 
 \begin{itemize}[leftmargin=1.6em,itemsep=0.25em]
   \item \textbf{Um corpus, um idioma.} As medições são em português. Não
-  sabemos se o efeito de memória se mantém em inglês ou em corpus
+  se sabe se o efeito de memória se mantém em inglês ou em corpus
   multilíngue.
   \item \textbf{Uma rodada.} Os números não têm múltiplas sementes nem
   intervalos de confiança. A reprodutibilidade por semente existe, mas a
