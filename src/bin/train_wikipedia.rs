@@ -842,6 +842,22 @@ fn main() {
         grammar.train_snn_iterative(5, 0.001);
     }
 
+    // ─── FASE 12: Re-salvar o estado final ───
+    // As fases 9 a 11 retreinam SNN e gramática depois do save da Fase 8.
+    // Sem este re-save, o `.bin` e o `.gguf` persistidos ficam no estado da
+    // Fase 8 e o self-play não chega ao artefato final.
+    println!();
+    println!("▸ FASE 12: Re-salvando estado final (pós self-play)...");
+    grammar.save(&bin_path).unwrap();
+    grammar
+        .save_gguf(&gguf_path, &compiler.lexicon, &compiler.roots)
+        .unwrap();
+    println!("  BIN final: {} bytes", fs::metadata(&bin_path).unwrap().len());
+    println!(
+        "  GGUF final: {} bytes",
+        fs::metadata(&gguf_path).unwrap().len()
+    );
+
     println!();
     println!("  lambdas por ordem (EM data-driven):");
     for (i, l) in grammar.hier.clause.lambda.iter().enumerate() {

@@ -282,9 +282,10 @@ contextos por flush), `AMADEUS_MIN_SUPPORT` (500), `AMADEUS_MIN_CAND`
 (2,0). O `load_gguf` migra o CUBO `clause` para shards quando há
 ≥ 1.000.000 contextos (`SPILL_MIN_CTX`).
 
-> **Nota honesta (lacuna):** as fases 9–11 retreinam SNN/gramática depois
-> do `save_gguf` e não salvam de novo. O GGUF persistido é o estado da
-> Fase 8 (SNN treinada na Fase 7), não o self-play final.
+> **Nota honesta (corrigida):** as fases 9–11 retreinam SNN/gramática
+> depois do `save_gguf`. A Fase 12 re-salva `.bin` e `.gguf` com o estado
+> pós-self-play. GGUFs de produção anteriores (v9 e anteriores) foram
+> gerados antes da correção e não contêm o self-play final.
 
 ## 8. Persistência
 
@@ -334,7 +335,7 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 
 | Lacuna | Impacto | Onde |
 |---|---|---|
-| Fases 9–11 não re-salvam | GGUF não contém o self-play final | `train_wikipedia` |
+| Produção anterior à Fase 12 | v9 e anteriores não contêm o self-play final | rodar treino com a Fase 12 |
 | Números/códigos na geração | `q\d+`, ISBN, horas poluem a saída | corpus / amostragem |
 | Markup residual | `{`, `}`, `|`, `=` ocasionais | corpus |
 | Subword não é default | PPL por palavra reconstruída pior (2567 vs 1433) | `compiler.rs` |

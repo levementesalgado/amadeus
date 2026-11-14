@@ -1,23 +1,48 @@
 //! Inspeção do GGUF treinado. Characterization test: confirma o formato,
 //! os tensores e as dimensões do artefato real antes de qualquer mudança.
+//!
+//! Os testes dependem de `training/wikipedia_grammar.gguf`, que não é
+//! versionado (1,2 GB). Quando o artefato não existe, o teste retorna cedo
+//! em vez de falhar: a suíte continua verde em clone limpo, e a
+//! caracterização roda em quem tem o modelo treinado.
 
 use amadeus::quant::gguf::parse_header;
+
+const GGUF: &str = "training/wikipedia_grammar.gguf";
+const BIN: &str = "training/wikipedia_grammar.bin";
 
 fn header(path: &str) -> amadeus::quant::gguf::GgufHeader {
     let data = std::fs::read(path).expect("ler gguf");
     parse_header(&data).expect("parse header")
 }
 
+/// `true` se o artefato existe; caso contrário, o teste não se aplica.
+fn tem_artefato() -> bool {
+    if std::path::Path::new(GGUF).exists() {
+        true
+    } else {
+        eprintln!("{GGUF} ausente; caracterização ignorada");
+        false
+    }
+}
+
 #[test]
 fn gguf_treinado_tem_magic_e_versao_validos() {
-    let h = header("training/wikipedia_grammar.gguf");
+    if !tem_artefato() {
+        return;
+    }
+    let h = header(GGUF);
     assert_eq!(h.version, 3, "esperava GGUF v3");
-    assert_eq!(h.n_tensors, 19, "numero de tensores mudou");
+    // 19 tensores do formato v5 + 3 visões fatoradas da Fase 2.
+    assert_eq!(h.n_tensors, 22, "numero de tensores mudou");
 }
 
 #[test]
 fn gguf_treinado_tem_os_tensores_esperados() {
-    let h = header("training/wikipedia_grammar.gguf");
+    if !tem_artefato() {
+        return;
+    }
+    let h = header(GGUF);
     let nomes: Vec<&str> = h.tensor_infos.iter().map(|t| t.name.as_str()).collect();
 
     // Nomes conferidos contra o artefato real. Note o sufixo `.data`, e que
@@ -42,6 +67,9 @@ fn gguf_treinado_tem_os_tensores_esperados() {
         "snn.synapses_ih",
         "snn.synapses_ho",
         "snn.output_labels",
+        "factored.lex.blob",
+        "factored.cls.blob",
+        "factored.mix.blob",
     ] {
         assert!(
             nomes.contains(&esperado),
@@ -52,7 +80,10 @@ fn gguf_treinado_tem_os_tensores_esperados() {
 
 #[test]
 fn graph_tem_centena_de_mil_entradas() {
-    let h = header("training/wikipedia_grammar.gguf");
+    if !tem_artefato() {
+        return;
+    }
+    let h = header(GGUF);
     let graph = h
         .tensor_infos
         .iter()
@@ -71,7 +102,10 @@ fn graph_tem_centena_de_mil_entradas() {
 
 #[test]
 fn lexicon_tem_ordem_de_mil_palavras() {
-    let h = header("training/wikipedia_grammar.gguf");
+    if !tem_artefato() {
+        return;
+    }
+    let h = header(GGUF);
     let lex = h
         .tensor_infos
         .iter()
@@ -80,21 +114,33 @@ fn lexicon_tem_ordem_de_mil_palavras() {
 
     let rows = lex.shape[0] as usize;
     // Varia com o corpus: 1379 no modelo pequeno, 75741 no de 300k tokens.
-    assert!(rows >= 1000, "léxico pequeno demais: {rows} formas (esperado >=1000)");
+    assert!(
+        rows >= 1000,
+        "léxico pequeno demais: {rows} formas (esperado >=1000)"
+    );
 }
 
 #[test]
-fn bin_e_gguf_tem_escala_compativel() {
-    // O .bin e o .gguf sao gravados na mesma execucao (train_wikipedia.rs).
-    // Divergencia de ordem de grandeza indicaria arquivo desatualizado.
-    let bin = std::fs::metadata("training/wikipedia_grammar.bin").expect("bin");
-    let gguf = std::fs::metadata("training/wikipedia_grammar.gguf").expect("gguf");
+fn bin_e_gguf_foram_gravados_na_mesma_execucao() {
+    if !tem_artefato() {
+        return;
+    }
+    // O `.bin` guarda só as tabelas compactas; o `.gguf` carrega também
+    // léxico, GRAPH, SNN e blobs fatorados. Por isso o GGUF é bem maior e a
+    // razão entre os dois não é ~1. O invariante útil de sincronia é o
+    // mtime: `train_wikipedia` grava os dois na mesma execução.
+    let bin = std::fs::metadata(BIN).expect("bin");
+    let gguf = std::fs::metadata(GGUF).expect("gguf");
 
-    let ratio = gguf.len() as f64 / bin.len() as f64;
+    assert!(bin.len() > 0 && gguf.len() > bin.len(), "tamanhos suspeitos");
+    let mtime_bin = bin.modified().expect("mtime bin");
+    let mtime_gguf = gguf.modified().expect("mtime gguf");
+    let delta = mtime_bin
+        .duration_since(mtime_gguf)
+        .or_else(|_| mtime_gguf.duration_since(mtime_bin))
+        .expect("mtime");
     assert!(
-        (0.5..2.0).contains(&ratio),
-        "GGUF {} / BIN {} ratio {ratio:.2} sugere arquivo dessincronizado",
-        gguf.len(),
-        bin.len()
+        delta.as_secs() <= 600,
+        "BIN e GGUF com {delta:?} de diferença sugerem execuções diferentes"
     );
 }
