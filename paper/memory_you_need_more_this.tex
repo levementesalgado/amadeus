@@ -968,7 +968,7 @@ O \code{train\_wikipedia} executa onze fases.
 Fase & O que faz & Persiste? \\
 \midrule
 \endhead
-1 & coleta textos, limpa, separa por artigo & não \\
+1 & coleta textos, limpa, aplica filtro de DF opcional e separa por artigo & não \\
 2 & cria o compilador único & léxico em memória \\
 3 & compila tokens & não \\
 4 & treina \code{TripleGrammar}: CUBO 4 níveis, T2, T3, fatorado & sim \\
@@ -980,15 +980,18 @@ Fase & O que faz & Persiste? \\
 9 & treina SNN com dados reais & não \\
 10 & treina STDP iterativo & não \\
 11 & self-play e retreino & não \\
+12 & re-salva \code{.bin} e \code{.gguf} com o estado pós-self-play & sim \\
 \bottomrule
 \caption{Fases do pipeline de treino.}
 \label{tab:fases}
 \end{longtable}
 \endgroup
 
-A lacuna honesta é que as fases 9 a 11 retreinam SNN e gramática depois
-do \code{save\_gguf} e não salvam de novo. O GGUF persistido é o estado da
-Fase 8, com a SNN treinada na Fase 7, não o self-play final.
+As fases 9 a 11 retreinam SNN e gramática depois do primeiro
+\code{save\_gguf}. Por isso o pipeline termina com a Fase 12, que re-salva
+\code{.bin} e \code{.gguf} com o estado pós-self-play. Os GGUFs de produção
+existentes (v9 e anteriores) foram gerados antes dessa correção e ainda não
+contêm o self-play final; novos treinos passam a conter.
 
 \subsection{Spill e shards}
 
@@ -1037,6 +1040,14 @@ a chave, a soma e os candidatos. Depois vêm o unigram, os lambdas e,
 opcionalmente, as bandas. O shard v3 começa com \code{AMDSHRD3} e guarda
 candidatos de 6 bytes. O v2 ainda é lido e convertido para um buffer
 interno na primeira consulta.
+
+Com spill, o artefato completo é o GGUF mais o diretório de shards. O blob
+no GGUF guarda a tabela em RAM e os contextos ainda em \code{pending}; os
+contextos já descarregados ficam nos shards. O save inclui \code{table} e
+\code{pending}, para que um treino interrompido antes do flush não perca os
+contextos recentes. Os modelos de produção v9 e anteriores foram gerados
+antes dessa correção: neles, o GGUF sozinho não reconstrói o CUBO
+\code{clause}, e o diretório de shards é obrigatório.
 
 \subsection{Variáveis de ambiente}
 
@@ -1135,10 +1146,15 @@ resultado, porque a entrada codifica a própria classe e infla o top-1.
 \subsection{Reprodutibilidade}
 
 Os comandos estão no Apêndice~\ref{app:reproducao}. A mesma semente
-produz a mesma saída entre processos. Os testes de biblioteca somam 16/16
-em \code{cargo test --release --lib}. Os testes de regressão cobrem GGUF
-roundtrip, shard parity, geração de shards, chave canônica, lambdas que
-somam 1 e bandas que não colapsam.
+produz a mesma saída entre processos. A suíte de biblioteca soma 16/16 em
+\code{cargo test --release --lib}. A suíte de integração soma 66 testes em
+onze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
+caracterização do GGUF (5), roundtrip do GGUF (4), carga da gramática (2),
+persistência do léxico (3), persistência pós-treino (3), regressão da Fase 3
+(5), geração de shards (3) e paridade de shards (8). Com a biblioteca, são
+82 testes. Os testes de regressão cobrem GGUF roundtrip, paridade de shards,
+geração de shards, chave canônica, lambdas que somam 1, bandas que não
+colapsam, re-save pós-self-play e contextos pendentes do spill.
 
 \section{Resultados}
 \label{sec:resultados}
@@ -1404,7 +1420,8 @@ O mesmo \code{--seed} produz a mesma saída entre processos. A correção
 ordenou três pontos que varriam \code{HashMap}: o léxico do prompt, a
 amostragem de T2 e a amostragem coesa. O teste
 \code{reproducibilidade\_tests} verifica que ordens de inserção opostas
-produzem a mesma amostra. A suíte de biblioteca passa 16/16.
+produzem a mesma amostra. As suítes de biblioteca e de integração
+passam 16/16 e 66/66.
 
 \subsection{Exemplos qualitativos}
 
@@ -1562,9 +1579,9 @@ faixa é o ponto.
   \item \textbf{Clone controlado.} O \code{mede\_fase0} recompila o clone e
   avalia o modelo treinado, não o GGUF carregado. O número é honesto para a
   arquitetura, mas não é uma avaliação do artefato final.
-  \item \textbf{Fases 9 a 11 não são persistidas.} O pipeline treina SNN e
-  faz self-play depois de salvar o GGUF, e não salva de novo. O artefato
-  final não contém o estado final do treino.
+  \item \textbf{GGUFs antigos sem o estado final.} O pipeline agora re-salva
+  na Fase 12, mas os modelos de produção existentes (v9 e anteriores) foram
+  gerados antes da correção. Neles, o artefato não contém o self-play final.
   \item \textbf{Modelo de demonstração.} O \code{underworld.gguf} é um teste
   de fumaça PCFG, não um modelo de produção.
   \item \textbf{Tokenização do prompt.} O gerador monta o léxico do prompt a
@@ -1583,8 +1600,9 @@ que delimitam o problema. Para fechar o argumento, faltam quatro passos.
 
 \begin{enumerate}[leftmargin=1.6em,itemsep=0.3em]
   \item \textbf{Concluir a \amadeus.} Filtrar números, códigos e ISBN do
-  corpus; limpar markup residual; persistir o estado depois das Fases 9 a
-  11. Sem isso, o artefato final não representa o treino completo.
+  corpus; limpar markup residual; re-treinar a produção com a Fase 12 ativa.
+  A persistência pós-self-play já está implementada, mas os modelos
+  existentes ainda precisam ser regerados.
   \item \textbf{Baseline externo.} Treinar um transformer pequeno e um
   n-gram no mesmo corpus, com o mesmo split por artigo e o mesmo
   vocabulário. Reportar PPL, cauda rara e custo de memória.
@@ -1656,8 +1674,8 @@ for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
   --continuar --n 40 --reps 2 --seed 7 "o Brasil e um pais grande" \
   2>&1 | md5sum; done
 
-# testes
-cargo test --release --lib
+# testes (16 de biblioteca + 66 de integração)
+cargo test --release
 cargo check --all-targets
 \end{verbatim}
 

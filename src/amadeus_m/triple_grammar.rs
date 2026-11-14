@@ -2359,8 +2359,12 @@ impl TripleGrammar {
     fn serialize_cubo_blob(cube: &crate::amadeus_m::hypercube::HyperCube) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(&CUBO_BLOB_VERSION.to_le_bytes());
-        buf.extend_from_slice(&(cube.table.len() as u32).to_le_bytes());
-        for (ctx, nexts, total) in cube.table.iter() {
+        // `table` e `pending` são disjuntos: com spill, `train()` escreve em
+        // `pending` e `migrate_to_spill()` move a tabela para lá. Sem incluir
+        // `pending`, os contextos ainda não descarregados se perdem no save.
+        let n_ctx = cube.table.len() + cube.pending.len();
+        buf.extend_from_slice(&(n_ctx as u32).to_le_bytes());
+        for (ctx, nexts, total) in cube.table.iter().chain(cube.pending.iter()) {
             buf.extend_from_slice(&ctx.to_le_bytes());
             buf.extend_from_slice(&total.to_le_bytes());
             buf.extend_from_slice(&(nexts.len() as u32).to_le_bytes());
