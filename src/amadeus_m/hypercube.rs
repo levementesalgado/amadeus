@@ -283,7 +283,21 @@ impl HyperCube {
     /// Habilita spill para disco. A partir daqui `train()` acumula em
     /// `pending` e descarrega em shards, em vez de crescer `table` em RAM.
     pub fn enable_spill(&mut self, dir: impl AsRef<std::path::Path>) -> std::io::Result<()> {
-        self.shards = Some(crate::amadeus_m::shard::ShardStore::open(dir)?);
+        self.enable_spill_prefixado(dir, "")
+    }
+
+    /// Como `enable_spill`, mas grava `{prefixo}_00000.cuboshard`. Permite que
+    /// clause, sentence, paragraph e text compartilhem um diretório sem que um
+    /// `File::create` trunque o shard mmap de outro nível (o que derrubava o
+    /// treino com SIGBUS).
+    pub fn enable_spill_prefixado(
+        &mut self,
+        dir: impl AsRef<std::path::Path>,
+        prefixo: impl Into<String>,
+    ) -> std::io::Result<()> {
+        self.shards = Some(crate::amadeus_m::shard::ShardStore::open_com_prefixo(
+            dir, prefixo,
+        )?);
         self.spill_enabled = true;
         Ok(())
     }
