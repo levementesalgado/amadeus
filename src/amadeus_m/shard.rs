@@ -254,14 +254,33 @@ fn write_shard(
 /// Diretório de shards de um CUBO.
 pub struct ShardStore {
     dir: PathBuf,
+    /// Prefixo dos arquivos escritos por este store. Vazio = nome canônico
+    /// (`00000.cuboshard`), usado pelo CUBO `clause`, que é o único lido na
+    /// inferência. Os demais níveis usam prefixo próprio (`sentence_`, …)
+    /// para não colidirem no mesmo diretório de spill.
+    prefixo: String,
     shards: Vec<Shard>,
 }
 
 impl ShardStore {
     pub fn open(dir: impl AsRef<Path>) -> std::io::Result<Self> {
+        Self::open_com_prefixo(dir, "")
+    }
+
+    /// Abre um store que escreve arquivos `{prefixo}_00000.cuboshard`.
+    /// Vários níveis podem compartilhar o diretório sem sobrescrever uns aos
+    /// outros.
+    pub fn open_com_prefixo(
+        dir: impl AsRef<Path>,
+        prefixo: impl Into<String>,
+    ) -> std::io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
-        Ok(Self { dir, shards: Vec::new() })
+        Ok(Self {
+            dir,
+            prefixo: prefixo.into(),
+            shards: Vec::new(),
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -272,13 +291,22 @@ impl ShardStore {
         self.shards.is_empty()
     }
 
-    /// Carrega todos os shards de um diretório, em ordem lexicográfica.
+    /// Carrega os shards canônicos de um diretório (nome só de dígitos), em
+    /// ordem lexicográfica. Arquivos com prefixo de outro nível são ignorados:
+    /// eles pertencem a sentence/paragraph/text e contaminariam o CUBO
+    /// `clause`, que é o único consultado na inferência.
     pub fn open_dir(dir: impl AsRef<Path>) -> std::io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)?
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.extension().map(|e| e == "cuboshard").unwrap_or(false))
+            .filter(|p| {
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                    .unwrap_or(false)
+            })
             .collect();
         paths.sort();
 
@@ -289,12 +317,21 @@ impl ShardStore {
                 Err(e) => eprintln!("  WARN: shard ignorado {}: {e}", p.display()),
             }
         }
-        Ok(Self { dir, shards })
+        Ok(Self {
+            dir,
+            prefixo: String::new(),
+            shards,
+        })
     }
 
     /// Descarrega a tabela para um shard novo.
     pub fn flush(&mut self, table: &CtxTable, total_lex: f32) -> std::io::Result<PathBuf> {
-        let path = self.dir.join(format!("{:05}.cuboshard", self.shards.len()));
+        let nome = if self.prefixo.is_empty() {
+            format!("{:05}.cuboshard", self.shards.len())
+        } else {
+            format!("{}_{:05}.cuboshard", self.prefixo, self.shards.len())
+        };
+        let path = self.dir.join(nome);
         write_shard(&path, table, total_lex)?;
         self.shards.push(Shard::open(&path)?);
         Ok(path)

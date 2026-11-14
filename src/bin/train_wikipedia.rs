@@ -374,20 +374,36 @@ fn main() {
     // Habilita spill para os cubos hierárquicos se --spill-dir foi passado
     if let Some(dir) = arg_str("--spill-dir") {
         println!("  Spill habilitado em: {}", dir);
+        // Cada nível grava com prefixo próprio. Sem isso, dois stores no
+        // mesmo diretório escrevem `00000.cuboshard` e o `File::create` de um
+        // trunca o mmap do outro (SIGBUS). Só `clause` usa nome canônico,
+        // porque é o único carregado na inferência.
         let _ = grammar.hier.clause.enable_spill(&dir);
-        let _ = grammar.hier.sentence.enable_spill(&dir);
-        let _ = grammar.hier.paragraph.enable_spill(&dir);
-        let _ = grammar.hier.text.enable_spill(&dir);
+        let _ = grammar.hier.sentence.enable_spill_prefixado(&dir, "sentence");
+        let _ = grammar.hier.paragraph.enable_spill_prefixado(&dir, "paragraph");
+        let _ = grammar.hier.text.enable_spill_prefixado(&dir, "text");
     }
 
-    // Treinar por frase (não em todos os tokens de uma vez - O(n²))
+    // Treinar por frase (não em todos os tokens de uma vez - O(n²)).
+    // O orçamento de `--max-tokens` vale aqui também: antes a Fase 4 recompila
+    // todas as frases e ignorava o limite, então `--max-tokens 30000` ainda
+    // treinava milhões de tokens.
     let mut processed = 0usize;
+    let mut treino_budget = if max_tokens == 0 { usize::MAX } else { max_tokens };
     for sentence in &sentences {
+        if treino_budget == 0 {
+            break;
+        }
         let tokens = compiler.compile(sentence);
-        if tokens.len() < 2 { continue; }
-        let tokens_with_deps = amadeus::amadeus_m::syntax::assign_dependencies(&tokens);
+        let take = tokens.len().min(treino_budget);
+        if take < 2 {
+            treino_budget -= take;
+            continue;
+        }
+        let tokens_with_deps = amadeus::amadeus_m::syntax::assign_dependencies(&tokens[..take]);
         grammar.train(&tokens_with_deps);
         processed += tokens_with_deps.len();
+        treino_budget -= take;
         if processed % 10000 < 100 {
             println!("  ... {} tokens processados", processed);
         }

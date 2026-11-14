@@ -96,11 +96,11 @@ flowchart TD
 | `quant/gguf.rs` | leitor/escritor GGUF (header v3, tensores F32) |
 | `compact.rs` | tipos compactos históricos da tabela |
 | `dual_loader.rs`, `embedding_compressor.rs` | importar embeddings de GGUF externo para GRAPH |
-| `train_wikipedia` | pipeline de treino completo (Fases 1–11) |
+| `train_wikipedia` | pipeline de treino completo (Fases 1–12) |
 | `gerar` | geração, métricas de densidade/lastro, `--continuar`, `--top-p` |
 | `mede_fase0` | PPL held-out no clone controlado, ablações, fumaça |
 | `gen_underworld_gguf` | modelo-demo PCFG (`underworld.gguf`) |
-| `tests/` | GGUF roundtrip, shard parity/generation, chave canônica, persistência |
+| `tests/` | GGUF roundtrip/characterization, shard parity/generation, chave canônica, DF, persistência pós-treino |
 
 ### 3.3 Camada experimental / pedagógica
 
@@ -109,7 +109,7 @@ flowchart TD
 `collatz`, `constitution`, `friction`, `pcfg`, `hmm`, `rhetoric`,
 `self_play`. **Não participam da PPL do CUBO** (README §10). `pcfg` é usado
 para gerar o corpus sintético do `underworld.gguf`; `self_play` alimenta a
-Fase 11 do treino (depois do GGUF já ter sido salvo — ver §10).
+Fase 11 do treino; a Fase 12 re-salva o artefato com o estado final.
 
 ## 4. Corpus e compilação
 
@@ -118,7 +118,9 @@ Fase 11 do treino (depois do GGUF já ter sido salvo — ver §10).
 `train_wikipedia` lê `--wiki-dir` e `--narrative-dir`, limpa Gutenberg,
 filtra português e separa **por artigo** (FNV-1a seed 42, 10% held-out).
 O held-out **nunca** entra em `grammar.train`; ele só estima as lambdas por
-faixa (Fase 7.5) e serve de referência no `mede_fase0`.
+faixa (Fase 7.5) e serve de referência no `mede_fase0`. O teto
+`--max-tokens` vale para a compilação, para a GRAPH e para o laço de
+treino da Fase 4.
 
 ### 4.2 Filtro de document frequency (Fase 7)
 
@@ -313,6 +315,12 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 - **Shard v3**: `AMDSHRD3`, candidatos `(lex u32, cnt u16)`; **v2** ainda
   é lido e convertido para `scratch` na primeira consulta.
 - **v9**: 68 shards (736 MB) + GGUF 1,2 GB; `SPILL_MIN_CTX = 1.000.000`.
+- **Prefixos**: só `clause` grava `NNNNN.cuboshard`; sentence,
+  paragraph e text gravam `sentence_NNNNN.cuboshard` etc. Assim dois
+  níveis não truncam o mmap um do outro (SIGBUS). `open_dir` ignora os
+  prefixados, então diretórios antigos continuam válidos.
+- **`pending` no save**: o blob grava `table + pending`; sem isso os
+  contextos ainda não descarregados se perdiam.
 
 ## 9. Variáveis de ambiente
 

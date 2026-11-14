@@ -999,6 +999,17 @@ O treino usa \code{--spill-dir} para habilitar o spill nos quatro CUBOs.
 O flush acontece a cada \code{AMADEUS\_SPILL\_THRESHOLD} contextos, cujo
 default é 2.000.000. O \code{load\_gguf} migra o CUBO \code{clause} para
 disco quando há pelo menos 1.000.000 de contextos. O v9 tem 68 shards.
+Cada nível grava com prefixo próprio; só \code{clause} usa o nome
+canônico \code{00000.cuboshard}, porque é o único carregado na
+inferência. Antes dessa separação, dois níveis no mesmo diretório
+escreviam o mesmo arquivo: o \code{File::create} de um truncava o
+\code{mmap} do outro e o treino morria com \code{SIGBUS}. A carga ignora
+os arquivos prefixados, então diretórios antigos continuam válidos.
+
+O orçamento de \code{--max-tokens} também passou a valer na Fase 4. Antes
+ele limitava apenas a compilação e a GRAPH; a gramática era treinada em
+todas as frases, de modo que um experimento de 30 mil tokens treinava
+milhões. A correção aplica o mesmo teto ao laço de treino.
 
 A primeira tentativa de spill usou \code{/tmp} como tmpfs de 2 GB. Três
 spills encheram o tmpfs e o flush falhou no meio, com exit 101 sem log.
@@ -1147,14 +1158,15 @@ resultado, porque a entrada codifica a própria classe e infla o top-1.
 
 Os comandos estão no Apêndice~\ref{app:reproducao}. A mesma semente
 produz a mesma saída entre processos. A suíte de biblioteca soma 16/16 em
-\code{cargo test --release --lib}. A suíte de integração soma 66 testes em
+\code{cargo test --release --lib}. A suíte de integração soma 67 testes em
 onze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
 caracterização do GGUF (5), roundtrip do GGUF (4), carga da gramática (2),
 persistência do léxico (3), persistência pós-treino (3), regressão da Fase 3
-(5), geração de shards (3) e paridade de shards (8). Com a biblioteca, são
-82 testes. Os testes de regressão cobrem GGUF roundtrip, paridade de shards,
+(5), geração de shards (4) e paridade de shards (8). Com a biblioteca, são
+83 testes. Os testes de regressão cobrem GGUF roundtrip, paridade de shards,
 geração de shards, chave canônica, lambdas que somam 1, bandas que não
-colapsam, re-save pós-self-play e contextos pendentes do spill.
+colapsam, re-save pós-self-play, contextos pendentes do spill e isolamento
+de prefixos no diretório de spill.
 
 \section{Resultados}
 \label{sec:resultados}
@@ -1421,7 +1433,7 @@ ordenou três pontos que varriam \code{HashMap}: o léxico do prompt, a
 amostragem de T2 e a amostragem coesa. O teste
 \code{reproducibilidade\_tests} verifica que ordens de inserção opostas
 produzem a mesma amostra. As suítes de biblioteca e de integração
-passam 16/16 e 66/66.
+passam 16/16 e 67/67.
 
 \subsection{Exemplos qualitativos}
 
@@ -1655,6 +1667,15 @@ Os comandos assumem o repositório na raiz e os binários compilados em modo
 release.
 
 \begin{verbatim}
+# treino de producao (v10: mesma receita do v9 com a Fase 12)
+AMADEUS_MIN_DF=3 AMADEUS_SUBWORD=1 AMADEUS_SPILL_THRESHOLD=500000 \
+./target/release/train_wikipedia --max-tokens 14000000 \
+  --wiki-dir training/mistura_v7 \
+  --narrative-dir training/narrative_carolina --holdout-frac 0.1 \
+  --spill-dir training/spills/v10 \
+  --out-bin training/wikipedia_v10.bin \
+  --out-gguf training/wikipedia_v10.gguf
+
 # PPL held-out no clone controlado
 AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
 AMADEUS_MIN_DF=3 ./target/release/mede_fase0 \
@@ -1674,7 +1695,7 @@ for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
   --continuar --n 40 --reps 2 --seed 7 "o Brasil e um pais grande" \
   2>&1 | md5sum; done
 
-# testes (16 de biblioteca + 66 de integração)
+# testes (16 de biblioteca + 67 de integração)
 cargo test --release
 cargo check --all-targets
 \end{verbatim}

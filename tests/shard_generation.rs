@@ -200,3 +200,55 @@ fn lookup_encontra_contexto_ja_descartado_da_ram() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn prefixos_isolam_niveis_no_mesmo_diretorio_de_spill() {
+    use amadeus::amadeus_m::shard::ShardStore;
+
+    let dir = temp_dir("prefixos");
+
+    // Dois níveis (clause canônico + sentence prefixado) no mesmo diretório.
+    let mut clause = HyperCube::new(3);
+    clause.enable_spill(&dir).unwrap();
+    clause.spill_threshold = 10;
+    treina(&mut clause, 100);
+    clause.flush_pending().unwrap();
+
+    let mut sentence = HyperCube::new(3);
+    sentence
+        .enable_spill_prefixado(&dir, "sentence")
+        .unwrap();
+    sentence.spill_threshold = 10;
+    treina(&mut sentence, 500);
+    sentence.flush_pending().unwrap();
+
+    let canonico = dir.join("00000.cuboshard");
+    let prefixado = dir.join("sentence_00000.cuboshard");
+    assert!(canonico.exists(), "clause não gravou o shard canônico");
+    assert!(
+        prefixado.exists(),
+        "sentence não gravou o shard prefixado"
+    );
+    assert_ne!(
+        std::fs::read(&canonico).unwrap(),
+        std::fs::read(&prefixado).unwrap(),
+        "os dois níveis gravaram o mesmo arquivo: colisão de nomes"
+    );
+
+    // O loader da inferência (clause) ignora arquivos prefixados.
+    let shards_clause = clause.shards.as_ref().unwrap().len();
+    let shards_sentence = sentence.shards.as_ref().unwrap().len();
+    assert!(
+        shards_clause >= 1 && shards_sentence >= 1,
+        "o teste precisa de shards nos dois níveis"
+    );
+    let so_clause = ShardStore::open_dir(&dir).unwrap();
+    assert_eq!(
+        so_clause.len(),
+        shards_clause,
+        "open_dir deve carregar só os {shards_clause} shards canônicos, \
+         ignorando os {shards_sentence} prefixados"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
