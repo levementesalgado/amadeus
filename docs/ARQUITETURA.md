@@ -101,6 +101,7 @@ flowchart TD
 | `train_wikipedia` | pipeline de treino completo (Fases 1–12) |
 | `gerar` | geração, métricas de densidade/lastro, `--continuar`, `--top-p` |
 | `mede_fase0` | PPL held-out no clone controlado, ablações, fumaça |
+| `mede_contexto` | acerto de contexto do CUBO `clause` por ordem, em n-gramas do corpus |
 | `gen_underworld_gguf` | modelo-demo PCFG (`underworld.gguf`) |
 | `tests/` | GGUF roundtrip/characterization, shard parity/generation, chave canônica, DF, persistência pós-treino |
 
