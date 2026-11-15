@@ -1,7 +1,9 @@
 # Paper: Memory, You Need More This
 
-Versão 0.2 (30 páginas) do artigo de posição sobre memória, morfologia e
-escala, usando a AMADEUS como estudo de caso.
+Versão 0.2 (32 páginas) do artigo de posição sobre memória, morfologia e
+escala, usando a AMADEUS como estudo de caso. Inclui a descoberta da chave
+do CUBO incompatível com a inferência, o v11 com `AMADEUS_DIM_MASK=0x13` e
+os resultados negativos de unidade de contexto e morfologia canônica.
 
 ## Arquivos
 
