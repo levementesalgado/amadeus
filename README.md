@@ -312,6 +312,7 @@ cargo run --release --bin mede_cubo                  # custo do CUBO
 cargo run --release --bin controle_ngram             # controle n-gram
 # `baseline_transformer` (custo transformer) está na branch `transformer-orfao`
 cargo run --release --bin diagnose_chave             # diagnóstico da chave canônica
+cargo run --release --bin mede_contexto              # acerto de contexto do CUBO por ordem
 ```
 
 ```bash

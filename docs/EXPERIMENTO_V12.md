@@ -46,7 +46,13 @@ AMADEUS_DIM_MASK=0x11 ./target/release/train_wikipedia \
    `AMADEUS_EXTRA_ROOTS` e `AMADEUS_SUBWORD=1`.
 3. Taxa de acerto de contexto impressa pelo `gerar`.
 4. Densidade e lastro, para verificar se o texto colapsa.
-5. n-gramas do corpus na chave `0x11`, em amostra, como sanidade.
+5. n-gramas do corpus na chave `0x11`, em amostra, como sanidade:
+
+```bash
+./target/release/mede_contexto \
+  --modelo training/wikipedia_v12.gguf \
+  --shards training/spills/v12
+```
 
 O `mede_fase0` não mede o artefato: ele recompila um clone. A PPL do v12
 não é comparável à do v11 por esse caminho e não será usada como critério.

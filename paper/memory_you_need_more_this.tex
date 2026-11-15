@@ -1780,6 +1780,10 @@ AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
   --shards training/spills/v11 --continuar --n 60 --reps 5 --seed 7 \
   "o Brasil e um pais grande"
 
+# sanidade da chave: acerto de contexto em n-gramas do corpus
+./target/release/mede_contexto \
+  --modelo training/wikipedia_v11.gguf --shards training/spills/v11
+
 # determinismo
 for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
   --modelo training/wikipedia_v9.gguf --shards training/spills/v9 \
