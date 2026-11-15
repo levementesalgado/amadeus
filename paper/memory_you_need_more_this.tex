@@ -704,6 +704,62 @@ custo de varrer os candidatos do contexto. A predição é
 porque \code{prob\_lex\_fast\_with\_sum} percorre a distribuição esparsa.
 Essa é a diferença de custo que torna o modelo viável em CPU.
 
+\subsection{A mesma chave no treino e na inferência}
+\label{sec:chave-inferencia}
+
+A chave só serve se for idêntica nos dois lados. Durante o treino,
+\code{assign\_dependencies} recebe a frase inteira, inclusive os tokens
+que vêm depois do alvo; a função sintática de um token pode depender
+desse futuro. O \code{pack8d} empacota ainda \code{graph}, \code{orth},
+\code{phonetic}, \code{semantic} e \code{style}, que o \code{Compiler}
+preenche para cada forma.
+
+A geração histórica fazia o caminho oposto. Montava cada token com
+\code{Token7::new}, que deixa as dimensões visuais e semânticas zeradas,
+e recalculava a sintaxe apenas sobre o histórico, sem futuro. O resultado
+é que a chave consultada quase nunca existia na tabela. No v10, com 34
+milhões de contextos e todos os shards anexados, apenas \(3\) de \(2.893\)
+consultas de geração acertaram um contexto, \(0{,}10\%\). O restante caiu
+no unigram. O modelo parecia sem memória, mas a memória estava lá; a
+chave é que não era a mesma.
+
+O primeiro remédio foi reconstruir as dimensões na inferência.
+\code{completar\_features} refaz \code{orth}, \code{phonetic},
+\code{semantic}, \code{style}, \code{punct} e \code{graph} a partir da
+forma e do mapa \code{graph} do próprio modelo. Um mapa inverso
+\code{id\_morph\_form} recupera a forma canônica de cada par
+\((\lex,\morph)\), e \code{enriquecer\_seed} aplica isso ao prompt. Em
+n-gramas de corpus, a taxa de acerto subiu de \(0{,}2\%\) para \(2{,}8\%\).
+É um ganho de catorze vezes e ainda assim insuficiente.
+
+A segunda frente ataca a causa em vez do sintoma. \code{AMADEUS\_DIM\_MASK}
+restringe a chave às dimensões que a inferência consegue reproduzir, e a
+máscara é persistida no GGUF como \code{amadeus.dim\_mask}. O valor
+\code{0x13} mantém \code{LEX}, \code{MORPH} e \code{PUNCT}. O v11 foi
+treinado com essa máscara para medir se a compatibilidade de chave basta
+para o contexto voltar a ser usado.
+
+A medição separa as duas coisas. Em n-gramas do próprio corpus de treino,
+a taxa de acerto com a máscara \code{0x13} é de \(81{,}3\%\) no total,
+\(97{,}4\%\) em ordem 1, \(83{,}7\%\) em ordem 2 e \(61{,}5\%\) em ordem 3.
+Esse número é em amostra e serve apenas para verificar que a chave é
+reproduzível, não como estimativa de generalização. Na geração real do
+v11, com a mesma máscara e os shards anexados, a taxa subiu de \(0{,}10\%\)
+no v10 para \(11{,}15\%\) (\(199\) de \(1.785\) consultas). O ganho é de
+duas ordens de magnitude, mas a maior parte da geração ainda cai no
+unigram. A causa residual não é mais a chave: é a divergência entre a
+sequência gerada e os n-gramas vistos no treino, agravada por a
+hierarquia de treino preceder cada oração com um token de resumo que a
+geração plana da SNN não reproduz. Fechar essa lacuna exige gerar com a
+mesma unidade de contexto do treino, não apenas a mesma máscara.
+
+O diagnóstico fica visível: o \code{gerar} conta consultas e acertos e
+imprime a taxa ao final. Sem esse contador, um modelo com memória
+inacessível e um modelo sem memória produzem o mesmo texto ruim, e o
+experimento não distingue os dois. A compatibilidade de chave é uma
+lacuna declarada, não um detalhe escondido: a sintaxe dependente do
+futuro continua sendo uma aproximação mesmo com a máscara.
+
 \section{O modelo estatístico}
 \label{sec:modelo}
 
@@ -1031,6 +1087,7 @@ Seção & Conteúdo \\
 \code{lexicon.forms} & forma canônica por id \\
 \code{amadeus.lexicon.all} & todas as formas, \code{forma\textbackslash tid\textbackslash tmorph} \\
 \code{lexicon.roots} & raízes \\
+\code{amadeus.dim\_mask} & dimensões da chave do CUBO \code{clause} \\
 \code{graph.data} & assinatura semântica \\
 \code{lex\_to\_class.data} & classe por lexema \\
 \code{t2.head/gparent/class} & concordância \\
@@ -1073,6 +1130,7 @@ Variável & Default & Efeito \\
 \code{AMADEUS\_MIN\_SUPPORT} & 500 & peso cheio só para suporte maior ou igual a N \\
 \code{AMADEUS\_MIN\_CAND} & 2,0 & poda candidatos com contagem menor que N \\
 \code{AMADEUS\_SPILL\_THRESHOLD} & 2.000.000 & contextos por flush \\
+\code{AMADEUS\_DIM\_MASK} & todas & dimensões da chave do \code{clause}, em hexadecimal \\
 \code{AMADEUS\_KN\_DISCOUNT} & 0,0 & desconto KN absoluto, 0 desliga \\
 \code{AMADEUS\_KN\_MOD} & desligado & KN modificado, medido pior \\
 \code{AMADEUS\_KN\_CONT} & desligado & continuação KN, medida pior \\
@@ -1100,7 +1158,8 @@ sempre indica a versão.
 \centering
 \caption{Versões principais do modelo.}
 \label{tab:versoes}
-\begin{tabular}{lll}
+\begingroup\small
+\begin{tabular}{p{0.13\textwidth}p{0.52\textwidth}p{0.25\textwidth}}
 \toprule
 Versão & Mudança principal & Uso neste artigo \\
 \midrule
@@ -1111,8 +1170,11 @@ v5a/v5b & IDs únicos no \code{underworld/} & custo da correção \\
 v7/v7c & subword versus controle & resultado negativo \\
 v8 & corpus sem IDs Carolina & base da Fase 7 \\
 v9 & DF \(df \ge 3\) & modelo de produção \\
+v10 & receita do v9 com Fase 12 e shards corretos & base da chave incompatível \\
+v11 & \code{AMADEUS\_DIM\_MASK=0x13} & chave reproduzível \\
 \bottomrule
 \end{tabular}
+\endgroup
 \end{table}
 
 \subsection{Perplexidade}
@@ -1158,15 +1220,17 @@ resultado, porque a entrada codifica a própria classe e infla o top-1.
 
 Os comandos estão no Apêndice~\ref{app:reproducao}. A mesma semente
 produz a mesma saída entre processos. A suíte de biblioteca soma 16/16 em
-\code{cargo test --release --lib}. A suíte de integração soma 67 testes em
-onze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
+\code{cargo test --release --lib}. A suíte de integração soma 72 testes em
+doze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
 caracterização do GGUF (5), roundtrip do GGUF (4), carga da gramática (2),
-persistência do léxico (3), persistência pós-treino (3), regressão da Fase 3
-(5), geração de shards (4) e paridade de shards (8). Com a biblioteca, são
-83 testes. Os testes de regressão cobrem GGUF roundtrip, paridade de shards,
-geração de shards, chave canônica, lambdas que somam 1, bandas que não
-colapsam, re-save pós-self-play, contextos pendentes do spill e isolamento
-de prefixos no diretório de spill.
+persistência do léxico (3), persistência pós-treino (5), regressão da Fase 3
+(5), geração de shards (4), paridade de shards (8) e features de inferência
+(3). Com a biblioteca, são 88 testes. Os testes de regressão cobrem GGUF
+roundtrip, paridade de shards, geração de shards, chave canônica, lambdas
+que somam 1, bandas que não colapsam, re-save pós-self-play, contextos
+pendentes do spill, isolamento de prefixos no diretório de spill,
+persistência da máscara de dimensões, anexação de shards sem perda do blob
+e reconstrução das features na inferência.
 
 \section{Resultados}
 \label{sec:resultados}
@@ -1433,7 +1497,7 @@ ordenou três pontos que varriam \code{HashMap}: o léxico do prompt, a
 amostragem de T2 e a amostragem coesa. O teste
 \code{reproducibilidade\_tests} verifica que ordens de inserção opostas
 produzem a mesma amostra. As suítes de biblioteca e de integração
-passam 16/16 e 67/67.
+passam 16/16 e 72/72.
 
 \subsection{Exemplos qualitativos}
 
@@ -1562,6 +1626,8 @@ KN continuação & 606 para 614 & opt-in, default off \\
 Top-p como solução do lastro & densidade cai, rara não cai & knob \\
 Fatorado como default & geração sem SNN degenera & opt-in \\
 Morfessor extra sem cobertura & 704 para 695 & ganho pequeno \\
+Chave do CUBO como no treino & geração acerta 0,10\% no v10 & máscara \code{0x13} no v11 \\
+Máscara de chave sozinha & v11 acerta 11,15\%, resto no unigram & falta unidade de contexto \\
 \bottomrule
 \caption{Tentativas negativas ou de ganho marginal.}
 \label{tab:negativos}
@@ -1599,6 +1665,11 @@ faixa é o ponto.
   \item \textbf{Tokenização do prompt.} O gerador monta o léxico do prompt a
   partir do GGUF, não do \code{Compiler} completo. A segmentação pode
   divergir da usada no treino.
+  \item \textbf{Chave e unidade de contexto.} O v11 usa uma chave que a
+  inferência reproduz, mas a geração plana da SNN não precede a oração com
+  o token de resumo usado no treino. A taxa de acerto de contexto na
+  geração é de \(11{,}15\%\), não a de \(81{,}3\%\) medida em n-gramas do
+  corpus. Generalização de contexto continua em aberto.
   \item \textbf{Qualidade subjetiva.} A avaliação de ``texto bom'' é do
   usuário. O artigo mede densidade, lastro e PPL, não literatura.
 \end{itemize}
@@ -1676,6 +1747,15 @@ AMADEUS_MIN_DF=3 AMADEUS_SUBWORD=1 AMADEUS_SPILL_THRESHOLD=500000 \
   --out-bin training/wikipedia_v10.bin \
   --out-gguf training/wikipedia_v10.gguf
 
+# treino com chave reproduzivel na inferencia (v11)
+AMADEUS_MIN_DF=3 AMADEUS_SUBWORD=1 AMADEUS_SPILL_THRESHOLD=500000 \
+AMADEUS_DIM_MASK=0x13 ./target/release/train_wikipedia --max-tokens 14000000 \
+  --wiki-dir training/mistura_v7 \
+  --narrative-dir training/narrative_carolina --holdout-frac 0.1 \
+  --spill-dir training/spills/v11 \
+  --out-bin training/wikipedia_v11.bin \
+  --out-gguf training/wikipedia_v11.gguf
+
 # PPL held-out no clone controlado
 AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
 AMADEUS_MIN_DF=3 ./target/release/mede_fase0 \
@@ -1683,10 +1763,10 @@ AMADEUS_MIN_DF=3 ./target/release/mede_fase0 \
   --wiki-dir training/wikipedia_resampled \
   --gguf training/wikipedia_v9.gguf
 
-# geracao com densidade e lastro
+# geracao com densidade, lastro e taxa de acerto de contexto
 AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
-./target/release/gerar --modelo training/wikipedia_v9.gguf \
-  --shards training/spills/v9 --continuar --n 60 --reps 5 --seed 7 \
+./target/release/gerar --modelo training/wikipedia_v11.gguf \
+  --shards training/spills/v11 --continuar --n 60 --reps 5 --seed 7 \
   "o Brasil e um pais grande"
 
 # determinismo
@@ -1695,7 +1775,7 @@ for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
   --continuar --n 40 --reps 2 --seed 7 "o Brasil e um pais grande" \
   2>&1 | md5sum; done
 
-# testes (16 de biblioteca + 67 de integração)
+# testes (16 de biblioteca + 72 de integração)
 cargo test --release
 cargo check --all-targets
 \end{verbatim}

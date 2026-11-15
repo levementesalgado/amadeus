@@ -543,4 +543,11 @@ fn main() {
         total,
         tokens as f64 / total.max(1e-9)
     );
+    let (lk, ht) = (g.hier.clause.lookups, g.hier.clause.hits);
+    if lk > 0 {
+        println!(
+            "▸ contexto: {ht}/{lk} consultas acertaram ({:.2}%); o resto caiu no unigram",
+            ht as f64 / lk as f64 * 100.0
+        );
+    }
 }

@@ -166,3 +166,71 @@ fn save_gguf_inclui_contextos_pendentes_do_spill() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dim_mask_sobrevive_ao_gguf() {
+    let (mut grammar, compiler) = gramatica_treinada();
+    grammar.hier.clause.dim_mask = 0x13; // LEX | MORPH | PUNCT
+
+    let path = arquivo("dim_mask.gguf");
+    grammar
+        .save_gguf(path.to_str().unwrap(), &compiler.lexicon, &compiler.roots)
+        .expect("save_gguf");
+
+    let mut loaded = TripleGrammar::new(3);
+    loaded.load_gguf(path.to_str().unwrap()).expect("load_gguf");
+    assert_eq!(
+        loaded.hier.clause.dim_mask, 0x13,
+        "a máscara de contexto precisa ser persistida: a geração usa a mesma chave do treino"
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn load_gguf_anexa_shards_sem_perder_o_blob() {
+    let (mut grammar, compiler) = gramatica_treinada();
+
+    let dir = std::env::temp_dir().join(format!(
+        "amadeus_attach_shards_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    grammar.hier.clause.enable_spill(&dir).expect("spill");
+
+    let extras = generate_many(&compiler, 100, 7);
+    for seq in &extras {
+        if seq.len() >= 2 {
+            grammar.train(seq);
+        }
+    }
+    grammar.hier.clause.flush_pending().expect("flush");
+    // Depois do flush, novos contextos ficam em `pending` e vão no blob.
+    for seq in &extras {
+        if seq.len() >= 2 {
+            grammar.train(seq);
+        }
+    }
+    assert!(!grammar.hier.clause.pending.is_empty(), "precisa haver pending");
+
+    let path = arquivo("attach_shards.gguf");
+    grammar
+        .save_gguf(path.to_str().unwrap(), &compiler.lexicon, &compiler.roots)
+        .expect("save_gguf");
+
+    let mut loaded = TripleGrammar::new(3);
+    loaded.shard_dir = Some(dir.to_string_lossy().into_owned());
+    loaded.load_gguf(path.to_str().unwrap()).expect("load_gguf");
+
+    assert!(
+        loaded.hier.clause.shards.is_some(),
+        "load_gguf deve anexar os shards quando shard_dir aponta para eles"
+    );
+    assert!(
+        !loaded.hier.clause.table.is_empty(),
+        "o blob (table) deve continuar disponível junto dos shards"
+    );
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+}

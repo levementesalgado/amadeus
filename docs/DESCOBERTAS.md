@@ -79,3 +79,41 @@ for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
 - Limpeza de markup residual (`{`, `}`, `|`, `=`) na geração.
 - Modo que combine SNN + fatorado.
 - Custo do DF em corpus maior (o v9 usou 6.024 documentos).
+
+## 7. A chave do CUBO precisa ser reproduzível na inferência (2026-11-15)
+
+**Sintoma.** O v10 tem 34.006.477 contextos `clause` e carrega com todos os
+shards, mas a geração parece não usar memória: `contexto: 3/2893 consultas
+acertaram (0,10%)`.
+
+**Causa.** A chave do `pack8d` inclui dimensões que o treino preenche e a
+geração não reproduzia:
+
+- `assign_dependencies` vê a frase inteira, inclusive o futuro;
+- o `Compiler` preenche `graph`, `orth`, `phonetic`, `semantic` e `style`;
+- a geração usava `Token7::new`, com essas dimensões zeradas, e recalculava
+  a sintaxe só sobre o histórico.
+
+**Mitigações implementadas.**
+
+1. `compiler::completar_features` reconstrói as dimensões a partir da forma;
+   `TripleGrammar::id_morph_form` + `completar_token` + `enriquecer_seed`
+   aplicam isso a prompt e tokens gerados. Em n-gramas do corpus: 0,2% →
+   2,8%.
+2. `AMADEUS_DIM_MASK` treina com uma chave só de dimensões reproduzíveis e
+   a persiste em `amadeus.dim_mask`. `0x13` = LEX|MORPH|PUNCT. O v11 foi
+   treinado assim.
+3. `gerar` conta `lookups`/`hits` e imprime a taxa.
+
+**Números.** Com `0x13`, n-gramas do corpus de treino acertam 81,3%
+(n=1 97,4%, n=2 83,7%, n=3 61,5%; em amostra). Na geração real do v11, a
+taxa é 11,15% (199/1.785), contra 0,10% do v10. O ganho é de duas ordens de
+magnitude, mas a maior parte ainda cai no unigram.
+
+**Lacuna restante.** O treino precede cada oração com um token de resumo;
+a geração plana da SNN não reproduz essa unidade. A próxima correção é
+gerar com o mesmo contexto do treino, não apenas a mesma máscara.
+
+**Artefatos.** `training/wikipedia_v10.gguf` + `training/spills/v10`
+(68 shards, 758 MB); `training/wikipedia_v11.gguf` + `training/spills/v11`
+(58 shards, 662 MB).

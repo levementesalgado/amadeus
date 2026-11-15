@@ -65,6 +65,10 @@ pub struct TripleGrammar {
     /// daí `o/um` fora do léxico após 14M. `form_to_id` persiste o mapa
     /// completo (`amadeus.lexicon.all`).
     pub form_to_id: HashMap<String, (u32, u16)>,
+    /// Inverso de `form_to_id`: `(id, morph)` → forma canônica. Usado para
+    /// reconstruir as dimensões do token na inferência (ver
+    /// `compiler::completar_features`).
+    pub id_morph_form: HashMap<(u32, u16), String>,
     /// Visões fatoradas (Fase 2): lex4 + cls9 + mix4. `None` = modelo sem
     /// fatorado (GGUF antigo); geração cai para a cláusula única.
     pub factored: Option<crate::amadeus_m::factored::FactoredCube>,
@@ -110,6 +114,7 @@ impl TripleGrammar {
             cohesion_alpha: 0.4,
             lex_forms: Vec::new(),
             form_to_id: HashMap::new(),
+            id_morph_form: HashMap::new(),
             factored: None,
         }
     }
@@ -720,9 +725,7 @@ impl TripleGrammar {
 
                 let final_lex = if final_lex == 0 { cubo_lex } else { final_lex };
 
-                let final_token = Token7::new(final_lex, refined.morph)
-                    .with_syn(refined.syn_off, refined.syn_func)
-                    .with_style(refined.style);
+                let final_token = self.token_completo(final_lex, &refined);
                 out.push(final_token);
 
                 // 4. Atualizar tópico
@@ -774,9 +777,7 @@ impl TripleGrammar {
 
             let final_lex = if final_lex == 0 { cubo_lex } else { final_lex };
 
-            let final_token = Token7::new(final_lex, refined.morph)
-                .with_syn(refined.syn_off, refined.syn_func)
-                .with_style(refined.style);
+            let final_token = self.token_completo(final_lex, &refined);
             out.push(final_token);
 
             // 4. Atualizar tópico com o GRAPH do token gerado
@@ -1030,6 +1031,44 @@ impl TripleGrammar {
 
     // ─── Refinamento T2/T3 sobre um lex predito ───
 
+    /// Preenche as dimensões que o treino gravou e que `Token7::new` deixa
+    /// zeradas. A chave do CUBO inclui graph/orth/phonetic/semantic/style;
+    /// sem reconstruí-las, a inferência nunca encontra o contexto treinado.
+    pub fn completar_token(&self, t: &mut Token7) {
+        if t.lex == 0 {
+            return;
+        }
+        if let Some(forma) = self.id_morph_form.get(&(t.lex, t.morph)) {
+            let class = t.morph_class();
+            crate::amadeus_m::compiler::completar_features(
+                t,
+                forma,
+                class,
+                self.graph.get(&t.lex).copied(),
+            );
+        }
+    }
+
+    /// Versão de `completar_token` para um histórico inteiro (prompt/seed).
+    pub fn enriquecer_seed(&self, seed: &[Token7]) -> Vec<Token7> {
+        let mut out = seed.to_vec();
+        for t in &mut out {
+            self.completar_token(t);
+        }
+        out
+    }
+
+    /// Monta o token final de uma amostragem já refinada, com as dimensões
+    /// reconstruídas. Centraliza o caminho para que nenhuma via de geração
+    /// devolva ao histórico um token com `graph/orth/...` zerados.
+    fn token_completo(&self, lex: u32, refined: &Token7) -> Token7 {
+        let mut t = Token7::new(lex, refined.morph)
+            .with_syn(refined.syn_off, refined.syn_func)
+            .with_style(refined.style);
+        self.completar_token(&mut t);
+        t
+    }
+
     fn refine_token(&mut self, history: &[Token7], lex: u32) -> Token7 {
         if lex == 0 { return Token7::new(0, 0); }
         let temp = self.temperature.max(0.01);
@@ -1053,7 +1092,9 @@ impl TripleGrammar {
         let morph = (cls as u16) | morph_detail;
         let lex = self.sample_lex_full(morph, syn_func, style, cls, lex);
 
-        Token7::new(lex, morph).with_syn(syn_off, syn_func).with_style(style)
+        let mut tok = Token7::new(lex, morph).with_syn(syn_off, syn_func).with_style(style);
+        self.completar_token(&mut tok);
+        tok
     }
 
     // ─── Sample token (CUBO clause para retrocompatibilidade) ───
@@ -1237,8 +1278,9 @@ impl TripleGrammar {
     // ─── Geração (hierárquica top-down) ───
 
     pub fn generate(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
-        let raw = self.hier.generate(seed, max_len);
-        let mut out = seed.to_vec();
+        let seed = self.enriquecer_seed(seed);
+        let raw = self.hier.generate(&seed, max_len);
+        let mut out = seed.clone();
         for tok in raw.iter().skip(seed.len()) {
             let refined = self.refine_token(&out, tok.lex);
             out.push(refined);
@@ -1252,7 +1294,8 @@ impl TripleGrammar {
     /// (GGUF antigo), cai para `generate`.
     pub fn generate_two_phase(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
         if self.factored.is_none() { return self.generate(seed, max_len); }
-        let mut out = seed.to_vec();
+        let seed = self.enriquecer_seed(seed);
+        let mut out = seed.clone();
         let temp = self.temperature.max(0.01);
         let explore = self.exploration_rate;
         for _ in 0..max_len {
@@ -1276,7 +1319,8 @@ impl TripleGrammar {
             return self.generate(seed, max_len);
         }
 
-        let mut out = seed.to_vec();
+        let seed = self.enriquecer_seed(seed);
+        let mut out = seed.clone();
 
         // Inicializar tópico
         for t in seed {
@@ -1319,9 +1363,7 @@ impl TripleGrammar {
                 self.sample_lex_full(refined.morph, refined.syn_func, refined.style, refined.morph_class(), cubo_lex)
             };
 
-            let final_token = Token7::new(final_lex, refined.morph)
-                .with_syn(refined.syn_off, refined.syn_func)
-                .with_style(refined.style);
+            let final_token = self.token_completo(final_lex, &refined);
             out.push(final_token);
 
             // 6. Atualizar tópico
@@ -1953,6 +1995,7 @@ impl TripleGrammar {
             GgufKv { key: "amadeus.temperature".into(), value: GgufValue::F32(self.temperature) },
             GgufKv { key: "amadeus.exploration_rate".into(), value: GgufValue::F32(self.exploration_rate) },
             GgufKv { key: "amadeus.graph_alpha".into(), value: GgufValue::F32(self.graph_alpha) },
+            GgufKv { key: "amadeus.dim_mask".into(), value: GgufValue::U32(self.hier.clause.dim_mask) },
             GgufKv { key: "amadeus.lexicon.forms".into(), value: GgufValue::String(forms.join("\n")) },
             GgufKv { key: "amadeus.lexicon.all".into(), value: GgufValue::String(forms_all) },
         ];
@@ -2013,6 +2056,12 @@ impl TripleGrammar {
         if let Some(v) = get_f32("amadeus.temperature") { self.temperature = v; }
         if let Some(v) = get_f32("amadeus.exploration_rate") { self.exploration_rate = v; }
         if let Some(v) = get_f32("amadeus.graph_alpha") { self.graph_alpha = v; }
+        if let Some(GgufValue::U32(m)) = header.kv_pairs.iter()
+            .find(|kv| kv.key == "amadeus.dim_mask")
+            .map(|kv| &kv.value)
+        {
+            self.hier.clause.dim_mask = *m;
+        }
 
         // Formas de superfície por lexema. Sem isso o modelo carrega mas não
         // pode ser lido: qualquer decodificação seria por ids adivinhados.
@@ -2044,6 +2093,28 @@ impl TripleGrammar {
             for (id, forma) in self.lex_forms.iter().enumerate() {
                 if !forma.is_empty() {
                     self.form_to_id.entry(forma.to_lowercase()).or_insert((id as u32, 0));
+                }
+            }
+        }
+
+        // Inverso para a inferência. Se mais de uma forma compartilha
+        // `(id, morph)`, guarda a mais curta (desempate alfabético), que é a
+        // forma canônica usada pelo `lexicon.forms`.
+        self.id_morph_form.clear();
+        for (forma, &(id, morph)) in &self.form_to_id {
+            if id == 0 {
+                continue;
+            }
+            let entrada = self.id_morph_form.entry((id, morph));
+            match entrada {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(forma.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    let atual = o.get();
+                    if (forma.len(), forma.as_str()) < (atual.len(), atual.as_str()) {
+                        o.insert(forma.clone());
+                    }
                 }
             }
         }
@@ -2168,13 +2239,31 @@ impl TripleGrammar {
             self.factored = None;
         }
 
-        // Migra o CUBO clause para disco se o modelo for grande. O blob é
-        // ~97% do arquivo e vira ~2,9 GB de HashMap em RAM; com spill, fica em
-        // disco e o acesso passa por mmap. O limiar evita o custo de disco
-        // para modelos pequenos.
+        // Um GGUF com spill guarda no blob apenas os contextos recentes; os
+        // já descarregados estão no diretório de shards. Se o chamador passou
+        // `shard_dir`, anexa os shards existentes sem descartar o blob. Antes
+        // disso o `--shards` do `gerar` era ignorado sempre que o blob tinha
+        // menos de 1M de contextos, e a inferência via só uma fração do CUBO.
         const SPILL_MIN_CTX: usize = 1_000_000;
         let ctx_count = self.hier.clause.table.len();
-        if ctx_count >= SPILL_MIN_CTX {
+        if let Some(dir) = self.shard_dir.clone().map(std::path::PathBuf::from) {
+            if dir.is_dir() {
+                match self.hier.clause.attach_shards(&dir) {
+                    Ok(n) if n > 0 => eprintln!(
+                        "  CUBO clause: {n} contextos anexados de {} (+{ctx_count} no blob)",
+                        dir.display()
+                    ),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("  WARN: shards em {}: {e}", dir.display()),
+                }
+            }
+        }
+
+        // Migra o CUBO clause para disco se o modelo for grande e ainda não
+        // houver shards. O blob é ~97% do arquivo e vira ~2,9 GB de HashMap
+        // em RAM; com spill, fica em disco e o acesso passa por mmap. O limiar
+        // evita o custo de disco para modelos pequenos.
+        if self.hier.clause.shards.is_none() && ctx_count >= SPILL_MIN_CTX {
             let dir = self
                 .shard_dir
                 .clone()

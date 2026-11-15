@@ -20,6 +20,8 @@ Dois artefatos representam o estado atual:
 |---|---:|---|---|
 | `underworld.gguf` | 230 KB | `gen_underworld_gguf` (500 sequências PCFG) | modelo-demo mínimo, smoke test |
 | `training/wikipedia_v9.gguf` + `training/spills/v9` (68 shards) | 1,2 GB + 736 MB | `train_wikipedia` com corpus limpo e `AMADEUS_MIN_DF=3` | modelo de produção da Fase 7 |
+| `training/wikipedia_v10.gguf` + `training/spills/v10` (68 shards) | 1,2 GB + 758 MB | mesma receita do v9 com Fase 12 e spill por prefixo | base da descoberta de chave |
+| `training/wikipedia_v11.gguf` + `training/spills/v11` (58 shards) | 1,2 GB + 662 MB | `AMADEUS_DIM_MASK=0x13` | chave reproduzível na inferência |
 
 ## 2. Camadas
 
@@ -165,6 +167,27 @@ SEMANTIC(16) | LIVRE(8)
 
 `chave()` reduz para `u64` canônico. A chave não mudou de tamanho quando
 `phonetic`/`semantic` entraram: usaram bits livres.
+
+**A chave precisa ser reproduzível na inferência.** No treino,
+`assign_dependencies` vê a frase inteira (inclusive o futuro) e o
+`Compiler` preenche graph/orth/phonetic/semantic/style. Na geração
+histórica, `Token7::new` deixava essas dimensões zeradas e a sintaxe era
+recalculada só sobre o histórico. Resultado medido no v10: **0,10%** das
+consultas de geração acertavam contexto (3/2.893); o resto caía no
+unigram. Mitigações:
+
+- `compiler::completar_features` + `TripleGrammar::id_morph_form` /
+  `completar_token` / `enriquecer_seed` reconstroem as dimensões a partir
+  da forma e do GRAPH. Em n-gramas do corpus, 0,2% → 2,8%.
+- `AMADEUS_DIM_MASK` treina com uma chave restrita ao que a inferência
+  reproduz; a máscara vai no GGUF em `amadeus.dim_mask`. `0x13` =
+  LEX|MORPH|PUNCT. O v11 usa essa máscara.
+- `gerar` imprime `contexto: hits/lookups`. Sem isso, memória inacessível
+  e ausência de memória produzem o mesmo texto.
+- V11 medido: n-gramas do corpus 81,3% (n=1 97,4%, n=2 83,7%, n=3 61,5%;
+  em amostra) e geração real **11,15%**. A lacuna restante é a unidade de
+  contexto: o treino precede a oração com um resumo e a geração plana da
+  SNN não o reproduz.
 
 ### 5.2 `HyperCube`
 
@@ -315,6 +338,11 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 - **Shard v3**: `AMDSHRD3`, candidatos `(lex u32, cnt u16)`; **v2** ainda
   é lido e convertido para `scratch` na primeira consulta.
 - **v9**: 68 shards (736 MB) + GGUF 1,2 GB; `SPILL_MIN_CTX = 1.000.000`.
+- **v10**: 68 shards canônicos, 34.006.477 contextos clause; geração acerta
+  0,10% das consultas (chave do treino não reproduzida).
+- **v11**: 58 shards, 29.003.769 contextos; `dim_mask=0x13`; geração acerta
+  11,15%. Menos shards porque a máscara funde contextos que diferiam em
+  dimensões descartadas.
 - **Prefixos**: só `clause` grava `NNNNN.cuboshard`; sentence,
   paragraph e text gravam `sentence_NNNNN.cuboshard` etc. Assim dois
   níveis não truncam o mmap um do outro (SIGBUS). `open_dir` ignora os
@@ -331,6 +359,7 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | `AMADEUS_MIN_SUPPORT` | 500 | peso cheio só para contexto com suporte ≥ N |
 | `AMADEUS_MIN_CAND` | 2,0 | poda candidatos com contagem < N |
 | `AMADEUS_SPILL_THRESHOLD` | 2.000.000 | contextos por flush no modo spill |
+| `AMADEUS_DIM_MASK` | todas | dimensões da chave do `clause`; `0x13` = LEX\|MORPH\|PUNCT |
 | `AMADEUS_KN_DISCOUNT` | 0,0 | desconto KN absoluto (0 = Jelinek–Mercer) |
 | `AMADEUS_KN_MOD` | desligado | KN modificado (medido pior; ver KN_MOD.md) |
 | `AMADEUS_KN_CONT` | desligado | usa contagens de continuação no KN |

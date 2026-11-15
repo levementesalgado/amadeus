@@ -76,6 +76,26 @@ fn punct_from_str(s: &str) -> u8 {
     }
 }
 
+/// Completa um token de inferência com as mesmas dimensões que o
+/// `Compiler::compile` grava no treino. Sem isso, tokens gerados com
+/// `Token7::new` levam `graph/orth/phonetic/semantic/style` zerados e a
+/// chave do CUBO nunca casa com os contextos treinados; a geração cai no
+/// unigram e o modelo grande parece "sem lastro".
+///
+/// `graph` vem do mapa do modelo (`TripleGrammar.graph`); é o mesmo valor
+/// que `Compiler::graph_for` usaria para ids presentes no GRAPH.
+pub fn completar_features(t: &mut Token7, forma: &str, class: u8, graph: Option<u32>) {
+    let lower = forma.to_lowercase();
+    t.orth = orth_bits(forma);
+    t.phonetic = fonetica_u8(&lower);
+    t.semantic = semantica_u16(&lower);
+    t.style = word_style(t.lex, class) | figura_lexical(&lower);
+    t.punct = punct_from_str(forma);
+    if let Some(g) = graph {
+        t.graph = g ^ assinatura_semantica(&lower);
+    }
+}
+
 fn word_style(id: u32, class: u8) -> u16 {
     if class == CLASS_PONTUACAO { return 0; }
     // 3 registros: 0=neutro, 1=formal, 2=informal
