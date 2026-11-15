@@ -747,11 +747,17 @@ reproduzível, não como estimativa de generalização. Na geração real do
 v11, com a mesma máscara e os shards anexados, a taxa subiu de \(0{,}10\%\)
 no v10 para \(11{,}15\%\) (\(199\) de \(1.785\) consultas). O ganho é de
 duas ordens de magnitude, mas a maior parte da geração ainda cai no
-unigram. A causa residual não é mais a chave: é a divergência entre a
-sequência gerada e os n-gramas vistos no treino, agravada por a
-hierarquia de treino preceder cada oração com um token de resumo que a
-geração plana da SNN não reproduz. Fechar essa lacuna exige gerar com a
-mesma unidade de contexto do treino, não apenas a mesma máscara.
+unigram. A hipótese natural era que faltava a unidade de contexto: o
+treino precede cada oração com um token de resumo, e a geração plana da
+SNN não o reproduz. A hipótese foi testada. A geração passou a manter o
+histórico da oração, prefixado pelo resumo, e a fechar a oração na mesma
+pontuação do treino. A taxa ficou em \(10{,}89\%\) (\(189\) de
+\(1.735\)), sem ganho sobre \(11{,}15\%\). O resumo não explica a
+lacuna. O que resta é a morfologia amostrada, que pode não coincidir com
+a do corpus, e a própria divergência da sequência gerada em relação aos
+n-gramas vistos. O próximo experimento deve isolar a morfologia, por
+exemplo com uma chave sem \code{MORPH} e retreino, ou condicionar
+a morfologia ao lexema em vez de amostrá-la do T2.
 
 O diagnóstico fica visível: o \code{gerar} conta consultas e acertos e
 imprime a taxa ao final. Sem esse contador, um modelo com memória
@@ -1627,7 +1633,8 @@ Top-p como solução do lastro & densidade cai, rara não cai & knob \\
 Fatorado como default & geração sem SNN degenera & opt-in \\
 Morfessor extra sem cobertura & 704 para 695 & ganho pequeno \\
 Chave do CUBO como no treino & geração acerta 0,10\% no v10 & máscara \code{0x13} no v11 \\
-Máscara de chave sozinha & v11 acerta 11,15\%, resto no unigram & falta unidade de contexto \\
+Máscara de chave sozinha & v11 acerta 11,15\%, resto no unigram & manter, lacuna aberta \\
+Unidade de contexto do treino & 10,89\%, sem ganho sobre 11,15\% & descartada; não era o resumo \\
 \bottomrule
 \caption{Tentativas negativas ou de ganho marginal.}
 \label{tab:negativos}
@@ -1666,10 +1673,12 @@ faixa é o ponto.
   partir do GGUF, não do \code{Compiler} completo. A segmentação pode
   divergir da usada no treino.
   \item \textbf{Chave e unidade de contexto.} O v11 usa uma chave que a
-  inferência reproduz, mas a geração plana da SNN não precede a oração com
-  o token de resumo usado no treino. A taxa de acerto de contexto na
-  geração é de \(11{,}15\%\), não a de \(81{,}3\%\) medida em n-gramas do
-  corpus. Generalização de contexto continua em aberto.
+  inferência reproduz, com \(11{,}15\%\) de acerto na geração contra
+  \(0{,}10\%\) no v10. Reproduzir também a unidade de contexto do treino,
+  com o resumo da oração, rendeu \(10{,}89\%\), sem ganho. A diferença
+  para os \(81{,}3\%\) medidos em n-gramas do corpus é atribuída à
+  morfologia amostrada e à divergência da sequência gerada. Generalização
+  de contexto continua em aberto.
   \item \textbf{Qualidade subjetiva.} A avaliação de ``texto bom'' é do
   usuário. O artigo mede densidade, lastro e PPL, não literatura.
 \end{itemize}
