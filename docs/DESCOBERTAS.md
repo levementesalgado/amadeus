@@ -116,14 +116,23 @@ gerar com `[resumo, tokens da oração]`, fechando na mesma pontuação do
 treino: **10,89%** (189/1.735), sem ganho sobre 11,15%. O resumo não
 explica a lacuna.
 
-**Morfologia também não é o lever.** Trocar a morfologia amostrada pelo T2
-pela morfologia canônica do lexema deu **11,57%** (203/1.755), dentro do
-ruído de 11,15%.
+**Morfologia também não é o lever.** Duas medições independentes:
 
-**Lacuna restante.** A sequência gerada diverge dos n-gramas vistos; a
-morfologia e o resumo não explicam a taxa. Próximo teste com chance real:
-retreinar sem `MORPH` na chave, ou atacar a qualidade da geração.
+- morfologia canônica do lexema em vez da amostrada pelo T2: **11,57%**
+  (203/1.755), dentro do ruído de 11,15%;
+- retreino v12 com chave sem `MORPH` (`0x11` = LEX|PUNCT): **11,37%**
+  (328/2.886). Em n-gramas do corpus a taxa sobe de 81,3% para 84,8%
+  (n=1 99,3%, n=2 87,9%, n=3 65,9%), mas a geração real não se move.
+  O v12 tem 56 shards canônicos, 28.002.830 contextos em shard e 439.502
+  no blob. Detalhes em `docs/EXPERIMENTO_V12.md`.
+
+**Lacuna restante.** A sequência gerada diverge dos n-gramas vistos. Nem o
+resumo da oração, nem a morfologia, nem a composição da chave explicam a
+taxa de 11%. O próximo passo com chance real é atacar a qualidade da
+geração: amostragem, cascata T3/SNN e coerência local.
 
 **Artefatos.** `training/wikipedia_v10.gguf` + `training/spills/v10`
 (68 shards, 758 MB); `training/wikipedia_v11.gguf` + `training/spills/v11`
-(58 shards, 662 MB).
+(58 shards, 662 MB, `0x13`, modelo medido); `training/wikipedia_v12.gguf`
++ `training/spills/v12` (56 shards canônicos, 642 MB, `0x11`,
+experimento).

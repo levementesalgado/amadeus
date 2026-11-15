@@ -47,8 +47,10 @@ canônicos + 2 `sentence_`, 662 MB), treinado com a mesma receita do v9 e
 reproduzível na inferência: o acerto de contexto na geração subiu de 0,10%
 no v10 para 11,15% no v11. A PPL no clone da Fase 0 continua sendo a do v9:
 `PPL_lex_IV` 608,54 → 576,07; cauda rara ~64% → ~43%
-(`docs/FASE7_QUALIDADE.md`). O v12 (`AMADEUS_DIM_MASK=0x11`, LEX|PUNCT) está
-em treino para isolar o efeito da morfologia. O subword continua opt-in
+(`docs/FASE7_QUALIDADE.md`). O v12 (`AMADEUS_DIM_MASK=0x11`, LEX|PUNCT)
+testou remover a morfologia da chave: 11,37% na geração, contra 11,15% do
+v11, sem ganho material. O v11 permanece como modelo medido; o v12 fica
+como artefato experimental (`docs/EXPERIMENTO_V12.md`). O subword continua opt-in
 (`AMADEUS_SUBWORD=1`); o default é sem subword. `underworld.gguf` (230 KB)
 é o modelo-demo PCFG, não o modelo de produção.
 
@@ -361,7 +363,8 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
   treinar com uma chave reproduzível. Acerto de contexto na geração:
   0,10% (v10) → 11,15% (v11, `0x13`). Unidade de contexto do treino e
   morfologia canônica foram testadas e descartadas (10,89% e 11,57%).
-  O v12 (`0x11`, sem MORPH) está em treino.
+  O v12 (`0x11`, sem MORPH) foi treinado e deu 11,37%, sem ganho sobre o
+  v11; a morfologia também não era o gargalo.
 
 ## 14. Estrutura de diretórios
 
@@ -421,7 +424,7 @@ consultá-lo.
 | `docs/PESOS_FAIXA.md` | modelo de pesos por faixa de contagem |
 | `docs/GAINS_ESCALARES.md` | varredura dos ganhos escalares do tratado e matriz de geração |
 | `docs/RETREINO_14M_V5.md` | re-treino de 14M tokens do v5 e re-medição de prompt/top-1000 |
-| `docs/EXPERIMENTO_V12.md` | hipótese, receita, critério de decisão e resultados do v12 (chave sem MORPH) |
+| `docs/EXPERIMENTO_V12.md` | v12 concluído: chave sem MORPH deu 11,37% na geração, hipótese rejeitada |
 
 ### 15.4 Experimentos negativos
 
@@ -465,7 +468,7 @@ seção 7 de `docs/DESCOBERTAS.md`.
 | `src/bin/` | binários de treino, geração, medição e diagnóstico (seção 11) |
 | `src/quant/`, `src/tensor/` | GGUF e operações tensoriais compartilhadas |
 | `tests/` | 12 arquivos de integração, 72 testes, além de 16 na biblioteca |
-| `training/` | GGUFs, `.bin` e shards (fora do git); v11 é o modelo medido, v12 em treino |
+| `training/` | GGUFs, `.bin` e shards (fora do git); v11 é o modelo medido, v12 é experimental |
 | `underworld/` | seed linguística de 40 palavras usada pelo modelo-demo PCFG |
 | `data/morfessor_roots.txt` | 1.074 raízes extras usadas no treino e no prompt |
 
