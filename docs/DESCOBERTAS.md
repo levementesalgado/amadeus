@@ -1,4 +1,4 @@
-# Descobertas medidas (até 2026-11-12)
+# Descobertas medidas (até 2026-11-15)
 
 > Consolidação dos achados experimentais das Fases 0–7. Cada linha aponta
 > para o documento que tem a tabela completa e o comando de reprodução.

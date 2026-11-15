@@ -1,4 +1,4 @@
-# AMADEUS — README unificado (atualizado em 2026-11-12, Fase 7)
+# AMADEUS — README unificado (atualizado em 2026-11-15, pós-v11)
 
 > Documentação consolidada: todos os `.md` do repositório foram unificados neste
 > arquivo. O texto histórico foi reescrito para refletir o código atual; onde um
@@ -6,6 +6,7 @@
 >
 > **Mapa completo da arquitetura:** [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md).
 > **Achados medidos:** [`docs/DESCOBERTAS.md`](docs/DESCOBERTAS.md).
+> **Mapa de todos os documentos:** seção 16 deste README.
 
 ## 1. Visão geral
 
@@ -35,17 +36,21 @@ O único caminho de execução validado hoje:
 
 ```bash
 cargo run --release --bin train_wikipedia      # gera o modelo
-cargo run --release --bin gerar -- --modelo training/wikipedia_v9.gguf --shards training/spills/v9 "o Brasil é um país grande"
+cargo run --release --bin gerar -- --modelo training/wikipedia_v11.gguf --shards training/spills/v11 "o Brasil é um país grande"
 cargo run --release --bin benchmark_wikipedia  # avalia
 ```
 
-**Estado em 2026-11-12 (Fase 7):** modelo de produção `training/wikipedia_v9.gguf`
-(1,2 GB) + `training/spills/v9` (68 shards, 736 MB), treinado com corpus sem
-IDs e filtro de document frequency (`AMADEUS_MIN_DF=3`). Medido no clone da
-Fase 0: `PPL_lex_IV` 608,54 → 576,07 e cauda rara na geração ~64% → ~43%
-(ver `docs/FASE7_QUALIDADE.md`). O subword continua opt-in (`AMADEUS_SUBWORD=1`);
-o default é sem subword. `underworld.gguf` (230 KB) é o modelo-demo PCFG, não
-o modelo de produção.
+**Estado em 2026-11-15 (pós-v11):** o modelo medido é
+`training/wikipedia_v11.gguf` (1,2 GB) + `training/spills/v11` (58 shards
+canônicos + 2 `sentence_`, 662 MB), treinado com a mesma receita do v9 e
+`AMADEUS_DIM_MASK=0x13` (LEX|MORPH|PUNCT). A chave do CUBO passou a ser
+reproduzível na inferência: o acerto de contexto na geração subiu de 0,10%
+no v10 para 11,15% no v11. A PPL no clone da Fase 0 continua sendo a do v9:
+`PPL_lex_IV` 608,54 → 576,07; cauda rara ~64% → ~43%
+(`docs/FASE7_QUALIDADE.md`). O v12 (`AMADEUS_DIM_MASK=0x11`, LEX|PUNCT) está
+em treino para isolar o efeito da morfologia. O subword continua opt-in
+(`AMADEUS_SUBWORD=1`); o default é sem subword. `underworld.gguf` (230 KB)
+é o modelo-demo PCFG, não o modelo de produção.
 
 ## 2. Token7 — representação atual
 
@@ -331,6 +336,7 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
 | Mesóclise completa | só marca o subtipo; não gera nova forma | `compiler.rs::subtype_of` |
 | Inventário menor que o uso real | 43,7% opacos no corpus embutido (2026-11-05) | `morph_vocab.rs` |
 | Spill só após pico de RAM | OOM com 2 processos simultâneos | `shard.rs` |
+| Generalização de contexto | geração acerta 11,15%, contra 81,3% em n-gramas do corpus (em amostra) | `docs/DESCOBERTAS.md` §7, `docs/EXPERIMENTO_V12.md` |
 
 ## 13. Histórico (resumo, sem repetir os textos antigos)
 
@@ -348,6 +354,13 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
   `Token7` (20 B), packing u128 com `phonetic`/`semantic` nos bits livres,
   `SYN_CLITICO=15` e `SUBTYPE_CLITICO=7`, compilador unificado
   (`train_wikipedia`/`train_iterative` sem `SimpleCompiler` local).
+- **2026-11-15 (pós-v11):** descoberta de que a chave do CUBO não era
+  reproduzida na inferência. `completar_features`, `id_morph_form` e
+  `enriquecer_seed` reconstroem as dimensões; `AMADEUS_DIM_MASK` permite
+  treinar com uma chave reproduzível. Acerto de contexto na geração:
+  0,10% (v10) → 11,15% (v11, `0x13`). Unidade de contexto do treino e
+  morfologia canônica foram testadas e descartadas (10,89% e 11,57%).
+  O v12 (`0x11`, sem MORPH) está em treino.
 
 ## 14. Estrutura de diretórios
 
@@ -365,7 +378,105 @@ src/tensor/                  # ops tensoriais (compartilhado com o AMADEUS-M)
 tests/                       # gguf_*, shard_*, chave_canonica, grammar_load
 ```
 
-## 15. Licença
+## 15. Mapa dos documentos
+
+O repositório tem três camadas de leitura: visão geral (este README), mapa
+técnico (`docs/ARQUITETURA.md`) e registro experimental (o restante de
+`docs/` e o paper). A tabela abaixo diz o que cada arquivo contém e quando
+consultá-lo.
+
+### 15.1 Entrada
+
+| Documento | Conteúdo | Quando ler |
+|---|---|---|
+| `README.md` | visão geral, Token7, packing, medições, binários, lacunas e este mapa | primeiro contato |
+| `docs/ARQUITETURA.md` | mapa do código por módulo, fluxo de treino/inferência, formatos GGUF/shard, variáveis de ambiente | antes de mexer no código |
+| `docs/DESCOBERTAS.md` | achados medidos das Fases 0 a 7 e a descoberta da chave do CUBO (2026-11-15) | para saber o que já foi provado ou descartado |
+| `docs/SINTESE_APLICACOES.md` | leitura do repositório por módulos e aplicações de ponta a ponta | para escolher onde contribuir |
+| `paper/memory_you_need_more_this.tex` | artigo de posição em português, 32 páginas, com a AMADEUS como estudo de caso | para o argumento científico |
+| `paper/memory_you_need_more_this.pdf` | versão compilada do artigo | leitura sem LaTeX |
+| `paper/refs.bib` | referências do artigo | edição do paper |
+| `paper/Makefile` | compilação do PDF (`make`, `make clean`) | ao editar o artigo |
+
+### 15.2 Planejamento e registro
+
+| Documento | Conteúdo |
+|---|---|
+| `docs/PLANO_FASES.md` | pauta persistente das fases, critérios de fechamento e itens descartados |
+| `docs/REGISTRO_2026-11-07.md` | registro total da sessão de 2026-11-07, modelos da época e veredito gerencial |
+| `docs/RELATO_SAIDAS.md` | saídas verbatim da geração, características observáveis e causa no código |
+| `docs/TODO_lambda.md` | investigação do colapso de `lambda` no EM, causa confirmada e correção |
+
+### 15.3 Fases e resultados
+
+| Documento | Conteúdo |
+|---|---|
+| `docs/FASE0_MEDICOES.md` | protocolo de PPL held-out, `pack8d_masked` e ablação das dimensões |
+| `docs/FASE1_RESULTADOS.md` | poda, unigram linear, lex de 24 bits e correções de base |
+| `docs/FASE3_HIGIENE.md` | alinhamento entre documentação e código, regressões travadas |
+| `docs/FASE5_OTIMIZACOES.md` | KN modificado, subword, PPL por palavra e controle sem subword |
+| `docs/FASE7_QUALIDADE.md` | filtro de DF, v9, limpeza dos IDs Carolina e qualidade da geração |
+| `docs/BANDAS_PRODUCAO.md` | lambdas por faixa estimados em held-out e persistidos no GGUF |
+| `docs/PESOS_FAIXA.md` | modelo de pesos por faixa de contagem |
+| `docs/GAINS_ESCALARES.md` | varredura dos ganhos escalares do tratado e matriz de geração |
+| `docs/RETREINO_14M_V5.md` | re-treino de 14M tokens do v5 e re-medição de prompt/top-1000 |
+| `docs/EXPERIMENTO_V12.md` | hipótese, receita, critério de decisão e resultados do v12 (chave sem MORPH) |
+
+### 15.4 Experimentos negativos
+
+| Documento | Conteúdo |
+|---|---|
+| `docs/KN_NEGATIVO.md` | desconto KN absoluto (`D=0,5`): piora a PPL |
+| `docs/KN_MOD.md` | KN modificado de Chen & Goodman: piora a PPL |
+| `docs/KN_CONTINUACAO.md` | KN por continuação: piora a PPL |
+
+Os três estão resumidos na tabela de resultados negativos do paper e na
+seção 7 de `docs/DESCOBERTAS.md`.
+
+### 15.5 Corpus, morfologia e narrativa
+
+| Documento | Conteúdo |
+|---|---|
+| `docs/RESAMPLE_UNIFORME.md` | resample uniforme do dump, remoção do viés alfabético e re-treino |
+| `docs/NARRATIVA_CAROLINA.md` | corpus Carolina, limpeza, narrativa pub e split por artigo |
+| `docs/MORFESSOR.md` | indução de raízes com Morfessor e efeito no léxico/PPL |
+| `docs/PESQUISA_MORFOLOGIA_KN.md` | pesquisa de morfologia induzida e KN por continuação |
+| `tools/resample_dump.py` | resample e limpeza do dump da Wikipédia |
+| `tools/carolina_load.py` | carga e limpeza do corpus Carolina |
+
+### 15.6 Teoria e diagramas
+
+| Documento | Conteúdo |
+|---|---|
+| `docs/TRATADO_MATEMATICO.md` | matemática do pipeline, literatura de referência e propostas escalares |
+| `docs/DIAGRAMAS.md` | diagramas de tokenização, memória, geração e UML, com versão Mermaid |
+| `docs/diagramas/gerar_svg.py` | gerador dos SVGs/PNGs usados no paper |
+| `docs/diagramas/01-token7.*` | bits do Token7 e do packing |
+| `docs/diagramas/02-memoria.*` | compressão e hierarquia de memória |
+| `docs/diagramas/03-geracao.*` | fluxo de geração |
+| `docs/diagramas/04-uml.*` | estrutura de classes |
+
+### 15.7 Código, testes e artefatos
+
+| Caminho | Conteúdo |
+|---|---|
+| `src/amadeus_m/` | núcleo: `compiler`, `token7`, `hypercube`, `ctx_table`, `shard`, `hierarchical`, `syntax`, `semantics`, `triple_grammar`, SNN |
+| `src/bin/` | binários de treino, geração, medição e diagnóstico (seção 11) |
+| `src/quant/`, `src/tensor/` | GGUF e operações tensoriais compartilhadas |
+| `tests/` | 12 arquivos de integração, 72 testes, além de 16 na biblioteca |
+| `training/` | GGUFs, `.bin` e shards (fora do git); v11 é o modelo medido, v12 em treino |
+| `underworld/` | seed linguística de 40 palavras usada pelo modelo-demo PCFG |
+| `data/morfessor_roots.txt` | 1.074 raízes extras usadas no treino e no prompt |
+
+### 15.8 Ordem de leitura sugerida
+
+1. Este README, seções 1 a 10.
+2. `docs/ARQUITETURA.md`, para localizar cada peça no código.
+3. `docs/DESCOBERTAS.md`, para os números e o que já falhou.
+4. `paper/memory_you_need_more_this.pdf`, para a posição e o protocolo.
+5. O documento de fase correspondente ao ponto que se quer reproduzir.
+
+## 16. Licença
 
 MIT — faz o que quiser.
 
