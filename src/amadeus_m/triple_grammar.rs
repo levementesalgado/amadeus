@@ -72,6 +72,13 @@ pub struct TripleGrammar {
     /// Visões fatoradas (Fase 2): lex4 + cls9 + mix4. `None` = modelo sem
     /// fatorado (GGUF antigo); geração cai para a cláusula única.
     pub factored: Option<crate::amadeus_m::factored::FactoredCube>,
+    /// Diagnóstico do modo SNN: quantos tokens foram gerados e em quantos o
+    /// lexema final coincidiu com o que o CUBO previu a partir do contexto.
+    /// No modo SNN o lexema final vem de `sample_cohesive` (features +
+    /// coesão), então essa razão mede quanto do contexto sobrevive ao passo
+    /// de reamostragem.
+    pub snn_passos: u64,
+    pub snn_mantidos: u64,
 }
 
 impl TripleGrammar {
@@ -116,6 +123,8 @@ impl TripleGrammar {
             form_to_id: HashMap::new(),
             id_morph_form: HashMap::new(),
             factored: None,
+            snn_passos: 0,
+            snn_mantidos: 0,
         }
     }
 
@@ -1363,6 +1372,10 @@ impl TripleGrammar {
                 self.sample_lex_full(refined.morph, refined.syn_func, refined.style, refined.morph_class(), cubo_lex)
             };
 
+            self.snn_passos += 1;
+            if final_lex == cubo_lex {
+                self.snn_mantidos += 1;
+            }
             let final_token = self.token_completo(final_lex, &refined);
             out.push(final_token);
 

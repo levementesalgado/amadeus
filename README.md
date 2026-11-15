@@ -50,7 +50,10 @@ no v10 para 11,15% no v11. A PPL no clone da Fase 0 continua sendo a do v9:
 (`docs/FASE7_QUALIDADE.md`). O v12 (`AMADEUS_DIM_MASK=0x11`, LEX|PUNCT)
 testou remover a morfologia da chave: 11,37% na geração, contra 11,15% do
 v11, sem ganho material. O v11 permanece como modelo medido; o v12 fica
-como artefato experimental (`docs/EXPERIMENTO_V12.md`). O subword continua opt-in
+como artefato experimental (`docs/EXPERIMENTO_V12.md`). O experimento de
+casos mostrou que a taxa de 11% mede a consulta ao CUBO e não a saída: o
+modo SNN descarta a previsão em 98% dos tokens, e os bigramas gerados
+quase não existem no corpus (`docs/EXPERIMENTO_CASOS.md`). O subword continua opt-in
 (`AMADEUS_SUBWORD=1`); o default é sem subword. `underworld.gguf` (230 KB)
 é o modelo-demo PCFG, não o modelo de produção.
 
@@ -315,6 +318,7 @@ cargo run --release --bin controle_ngram             # controle n-gram
 # `baseline_transformer` (custo transformer) está na branch `transformer-orfao`
 cargo run --release --bin diagnose_chave             # diagnóstico da chave canônica
 cargo run --release --bin mede_contexto              # acerto de contexto do CUBO por ordem
+AMADEUS_DIAG=1 cargo run --release --bin gerar -- "prompt"  # + bigramas, posição e modo SNN
 ```
 
 ```bash
@@ -340,6 +344,9 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
 | Inventário menor que o uso real | 43,7% opacos no corpus embutido (2026-11-05) | `morph_vocab.rs` |
 | Spill só após pico de RAM | OOM com 2 processos simultâneos | `shard.rs` |
 | Generalização de contexto | geração acerta 11,15%, contra 81,3% em n-gramas do corpus (em amostra) | `docs/DESCOBERTAS.md` §7, `docs/EXPERIMENTO_V12.md` |
+| A taxa de 11% mede a consulta, não a saída | no modo SNN o CUBO é descartado em 98% dos tokens | `docs/EXPERIMENTO_CASOS.md` §Resultado 4 |
+| Bigramas gerados quase não existem no corpus | 0,3% a 1,1% no modo padrão; 16% a 22% na cascata e em duas fases | `docs/EXPERIMENTO_CASOS.md` §Resultado 3 |
+| `--dois-fases` sozinho é ignorado | só vale com `--sem-snn` | `src/bin/gerar.rs`, `docs/ARQUITETURA.md` §6 |
 
 ## 13. Histórico (resumo, sem repetir os textos antigos)
 
@@ -365,6 +372,11 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
   morfologia canônica foram testadas e descartadas (10,89% e 11,57%).
   O v12 (`0x11`, sem MORPH) foi treinado e deu 11,37%, sem ganho sobre o
   v11; a morfologia também não era o gargalo.
+- **2026-11-15 (experimento de casos):** a falha está na ordem 2 (95% em
+  ordem 1, 3% em ordem 2) e já na primeira transição. Os bigramas gerados
+  quase não existem no corpus (0,3% no v11). O modo SNN descarta a previsão
+  do CUBO em 98% dos tokens; a cascata usa o contexto e sobe para 16% a
+  20% de bigramas do corpus. Ver `docs/EXPERIMENTO_CASOS.md`.
 
 ## 14. Estrutura de diretórios
 
@@ -425,6 +437,7 @@ consultá-lo.
 | `docs/GAINS_ESCALARES.md` | varredura dos ganhos escalares do tratado e matriz de geração |
 | `docs/RETREINO_14M_V5.md` | re-treino de 14M tokens do v5 e re-medição de prompt/top-1000 |
 | `docs/EXPERIMENTO_V12.md` | v12 concluído: chave sem MORPH deu 11,37% na geração, hipótese rejeitada |
+| `docs/EXPERIMENTO_CASOS.md` | onde a geração perde o contexto: por ordem, posição, modo e caso; SNN descarta o CUBO |
 
 ### 15.4 Experimentos negativos
 
@@ -467,7 +480,7 @@ seção 7 de `docs/DESCOBERTAS.md`.
 | `src/amadeus_m/` | núcleo: `compiler`, `token7`, `hypercube`, `ctx_table`, `shard`, `hierarchical`, `syntax`, `semantics`, `triple_grammar`, SNN |
 | `src/bin/` | binários de treino, geração, medição e diagnóstico (seção 11) |
 | `src/quant/`, `src/tensor/` | GGUF e operações tensoriais compartilhadas |
-| `tests/` | 12 arquivos de integração, 72 testes, além de 16 na biblioteca |
+| `tests/` | 13 arquivos de integração, 74 testes, além de 16 na biblioteca |
 | `training/` | GGUFs, `.bin` e shards (fora do git); v11 é o modelo medido, v12 é experimental |
 | `underworld/` | seed linguística de 40 palavras usada pelo modelo-demo PCFG |
 | `data/morfessor_roots.txt` | 1.074 raízes extras usadas no treino e no prompt |

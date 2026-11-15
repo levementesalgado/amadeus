@@ -764,7 +764,7 @@ subiu de \(81{,}3\%\) para \(84{,}8\%\), com \(99{,}3\%\) em ordem
 1, mas a geração real não se moveu. O v12 tem 56 shards e 28.002.830
 contextos. A morfologia também não é o gargalo. A evidência aponta para
 a qualidade da sequência gerada, que é a origem da divergência, e não
-para a composição da chave.
+para a composição da chave. A seção seguinte mede essa divergência.
 
 O diagnóstico fica visível: o \code{gerar} conta consultas e acertos e
 imprime a taxa ao final. Sem esse contador, um modelo com memória
@@ -772,6 +772,59 @@ inacessível e um modelo sem memória produzem o mesmo texto ruim, e o
 experimento não distingue os dois. A compatibilidade de chave é uma
 lacuna declarada, não um detalhe escondido: a sintaxe dependente do
 futuro continua sendo uma aproximação mesmo com a máscara.
+
+\subsection{Onde a geração perde o contexto}
+\label{sec:casos}
+
+A taxa de \(11\%\) admite duas leituras opostas: a chave ainda erra, ou
+a sequência gerada já não pertence ao corpus. Três medições separam as
+duas, todas com instrumentação versionada. A primeira quebra o total por
+ordem de contexto. No modo padrão, com cinco repetições, o v11 acerta
+\(95{,}2\%\) das consultas de ordem 1, \(3{,}0\%\) das de ordem 2 e
+nenhuma das ordens maiores; o v12 acerta \(99{,}4\%\) e \(1{,}9\%\)
+nas duas primeiras. Em n-gramas do corpus as mesmas ordens dão
+\(97{,}4\%\), \(83{,}7\%\) e \(61{,}5\%\). O total de \(11{,}15\%\) é,
+portanto, a média de uma ordem 1 quase perfeita com uma ordem 2 que quase
+nunca acerta. A falha não está na cauda rara: está na transição imediata.
+
+A segunda medição pergunta se os bigramas de lexema que a geração produz
+existem no corpus, sem passar pela tabela. O conjunto de referência foi
+montado com 300 arquivos e 155.392 pares, tokenizados pelo mesmo
+compilador; um controle recompila linhas do corpus e reproduz
+\(100{,}0\%\) dos pares. Dos bigramas gerados, apenas \(1\) de \(290\)
+(\(0{,}3\%\)) no v11 e \(2\) de \(300\) (\(0{,}7\%\)) no v12 estão no
+corpus. Exemplos do v11 incluem \code{grande observar},
+\code{observar indevidas} e \code{6753 classific}. A falha aparece já na
+primeira transição depois do prompt: nenhum dos cinco bigramas de posição
+1 existe no corpus, e a taxa não melhora nas posições seguintes. Não há
+acúmulo de erro a partir de um começo bom. Um par que não existe no
+corpus não seria encontrado por nenhuma máscara de contexto, o que
+encerra a linha de investigação da chave.
+
+A terceira medição encontra a causa no caminho de geração. No modo
+padrão, \code{generate\_with\_snn} usa o CUBO para prever um lexema,
+deriva morfologia, sintaxe e estilo dessa previsão, e então reamostra o
+lexema em \code{sample\_cohesive}, que pondera candidatos por coesão de
+tópico, bônus de sufixo e frequência, sem o contexto de palavras. O
+lexema final coincide com o previsto pelo CUBO em \(4\) de \(294\)
+tokens no v11 (\(1{,}4\%\)) e \(5\) de \(300\) no v12
+(\(1{,}7\%\)). A taxa de \(11\%\) mede a consulta de uma previsão que a
+própria geração descarta em quase todos os tokens. Ela é um diagnóstico de
+compatibilidade de chave, não uma medida da saída.
+
+Os modos disponíveis usam o contexto de formas diferentes. A cascata,
+selecionada com \code{--sem-snn}, deixa o lexema vir do CUBO: sobe para
+\(20{,}2\%\) de bigramas de corpus no v11 e \(15{,}9\%\) no v12, e o
+acerto de consulta no v12 chega a \(26{,}20\%\), contra \(3{,}76\%\) do
+v11. É o único cenário em que a chave sem \code{MORPH} mostra ganho
+material. A geração em duas fases, por sua vez, usa o cubo fatorado, não
+consulta a tabela \code{clause} e atinge \(22{,}2\%\) de bigramas de
+corpus; ela só é alcançada com \code{--sem-snn --dois-fases}, porque a
+segunda opção sozinha é ignorada. Nenhuma mudança de produção foi feita:
+há aderência ao corpus, mas não há medida de qualidade de texto que
+justifique trocar o padrão. O próximo passo exige um critério de qualidade
+que não seja a taxa de consulta, porque este experimento mostrou que ela
+não acompanha a saída.
 
 \section{O modelo estatístico}
 \label{sec:modelo}
@@ -1234,12 +1287,12 @@ resultado, porque a entrada codifica a própria classe e infla o top-1.
 
 Os comandos estão no Apêndice~\ref{app:reproducao}. A mesma semente
 produz a mesma saída entre processos. A suíte de biblioteca soma 16/16 em
-\code{cargo test --release --lib}. A suíte de integração soma 72 testes em
-doze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
+\code{cargo test --release --lib}. A suíte de integração soma 74 testes em
+treze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
 caracterização do GGUF (5), roundtrip do GGUF (4), carga da gramática (2),
 persistência do léxico (3), persistência pós-treino (5), regressão da Fase 3
-(5), geração de shards (4), paridade de shards (8) e features de inferência
-(3). Com a biblioteca, são 88 testes. Os testes de regressão cobrem GGUF
+(5), geração de shards (4), paridade de shards (8), features de inferência
+(3) e contadores por ordem (2). Com a biblioteca, são 90 testes. Os testes de regressão cobrem GGUF
 roundtrip, paridade de shards, geração de shards, chave canônica, lambdas
 que somam 1, bandas que não colapsam, re-save pós-self-play, contextos
 pendentes do spill, isolamento de prefixos no diretório de spill,
@@ -1645,6 +1698,8 @@ Máscara de chave sozinha & v11 acerta 11,15\%, resto no unigram & manter, lacun
 Unidade de contexto do treino & 10,89\%, sem ganho sobre 11,15\% & descartada; não era o resumo \\
 Morfologia canônica no histórico & 11,57\%, dentro do ruído & descartada \\
 Retreino sem \code{MORPH} (v12) & 11,37\%, contra 11,15\% & descartado; v11 permanece \\
+Bigramas gerados no corpus & 0,3\% (v11) e 0,7\% (v12) & causa fora da chave \\
+Cascata sem SNN & 16\% a 20\% de bigramas; v12 com 26,20\% de consulta & opt-in, sem critério de qualidade \\
 \bottomrule
 \caption{Tentativas negativas ou de ganho marginal.}
 \label{tab:negativos}
@@ -1689,6 +1744,14 @@ faixa é o ponto.
   ambos sem ganho material. A diferença para os \(81{,}3\%\) medidos em
   n-gramas do corpus é atribuída à divergência da sequência gerada.
   Generalização de contexto continua em aberto.
+  \item \textbf{Amostra de bigramas.} A verificação de que os bigramas
+  gerados não existem no corpus usa 300 arquivos e 155.392 pares. É o
+  corpus de treino, não uma amostra held-out, e o controle de 100,0\%
+  verifica o instrumento, não a generalização.
+  \item \textbf{Um prompt na comparação de modos.} As diferenças entre
+  SNN, cascata e duas fases foram medidas com um prompt e três
+  repetições. O tamanho do efeito é grande, mas a estabilidade entre
+  prompts não foi medida.
   \item \textbf{Qualidade subjetiva.} A avaliação de ``texto bom'' é do
   usuário. O artigo mede densidade, lastro e PPL, não literatura.
 \end{itemize}
@@ -1792,13 +1855,20 @@ AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
 ./target/release/mede_contexto \
   --modelo training/wikipedia_v11.gguf --shards training/spills/v11
 
+# taxa por ordem, bigramas gerados vs corpus, controle e modo SNN
+AMADEUS_DIAG=1 AMADEUS_DIAG_ARQUIVOS=300 \
+AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
+./target/release/gerar --modelo training/wikipedia_v11.gguf \
+  --shards training/spills/v11 --continuar --n 60 --reps 5 --seed 7 \
+  "o Brasil e um pais grande"
+
 # determinismo
 for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
   --modelo training/wikipedia_v9.gguf --shards training/spills/v9 \
   --continuar --n 40 --reps 2 --seed 7 "o Brasil e um pais grande" \
   2>&1 | md5sum; done
 
-# testes (16 de biblioteca + 72 de integração)
+# testes (16 de biblioteca + 74 de integração)
 cargo test --release
 cargo check --all-targets
 \end{verbatim}
