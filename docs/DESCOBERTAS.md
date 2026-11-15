@@ -116,10 +116,13 @@ gerar com `[resumo, tokens da oração]`, fechando na mesma pontuação do
 treino: **10,89%** (189/1.735), sem ganho sobre 11,15%. O resumo não
 explica a lacuna.
 
-**Lacuna restante.** A morfologia amostrada pelo T2 pode não coincidir com
-a do corpus, e a sequência gerada diverge dos n-gramas vistos. Próximos
-testes: chave sem `MORPH` com retreino, ou condicionar a morfologia ao
-lexema.
+**Morfologia também não é o lever.** Trocar a morfologia amostrada pelo T2
+pela morfologia canônica do lexema deu **11,57%** (203/1.755), dentro do
+ruído de 11,15%.
+
+**Lacuna restante.** A sequência gerada diverge dos n-gramas vistos; a
+morfologia e o resumo não explicam a taxa. Próximo teste com chance real:
+retreinar sem `MORPH` na chave, ou atacar a qualidade da geração.
 
 **Artefatos.** `training/wikipedia_v10.gguf` + `training/spills/v10`
 (68 shards, 758 MB); `training/wikipedia_v11.gguf` + `training/spills/v11`

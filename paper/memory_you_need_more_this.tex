@@ -755,9 +755,11 @@ pontuação do treino. A taxa ficou em \(10{,}89\%\) (\(189\) de
 \(1.735\)), sem ganho sobre \(11{,}15\%\). O resumo não explica a
 lacuna. O que resta é a morfologia amostrada, que pode não coincidir com
 a do corpus, e a própria divergência da sequência gerada em relação aos
-n-gramas vistos. O próximo experimento deve isolar a morfologia, por
-exemplo com uma chave sem \code{MORPH} e retreino, ou condicionar
-a morfologia ao lexema em vez de amostrá-la do T2.
+n-gramas vistos. Um teste preliminar trocou a morfologia amostrada pelo
+T2 pela morfologia canônica do lexema e obteve \(11{,}57\%\), dentro do
+ruído. Isolar a morfologia não basta. O próximo experimento com chance
+real de mover o número é retreinar sem \code{MORPH} na chave, ou atacar
+a qualidade da sequência gerada, que é a origem da divergência.
 
 O diagnóstico fica visível: o \code{gerar} conta consultas e acertos e
 imprime a taxa ao final. Sem esse contador, um modelo com memória
