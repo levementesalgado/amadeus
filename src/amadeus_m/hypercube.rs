@@ -149,6 +149,11 @@ pub struct HyperCube {
     pub spill_enabled: bool,
     /// Contextos acumulados desde o último flush (modo spill).
     pub pending: CtxTable,
+    /// Diagnóstico de inferência: quantas consultas e quantas acertaram
+    /// algum contexto (blob, shard ou tabela). O `gerar` usa para medir
+    /// se o artefato realmente aplica o CUBO ou cai no unigram.
+    pub lookups: u64,
+    pub hits: u64,
     /// Reuso do buffer de merge entre `pending` e shard. Evita alocar por consulta.
     scratch: Vec<Candidate>,
     /// A cada quantos contextos acumulados acontece o flush.
@@ -194,6 +199,8 @@ impl HyperCube {
             shards: None,
             spill_enabled: false,
             pending: CtxTable::new(),
+            lookups: 0,
+            hits: 0,
             scratch: Vec::new(),
             spill_threshold: std::env::var("AMADEUS_SPILL_THRESHOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000_000),
             dim_mask: DIM_ALL,
@@ -312,6 +319,18 @@ impl HyperCube {
         Ok(n)
     }
 
+    /// Anexa shards já gravados sem descartar `table`/`pending`. É o caso de
+    /// um GGUF com spill: o blob guarda os contextos recentes e os shards
+    /// guardam os já descarregados. Os dois precisam ser consultados.
+    pub fn attach_shards(&mut self, dir: impl AsRef<std::path::Path>) -> std::io::Result<usize> {
+        let store = crate::amadeus_m::shard::ShardStore::open_dir(dir)?;
+        let n = store.total_contexts();
+        if n > 0 {
+            self.shards = Some(store);
+        }
+        Ok(n)
+    }
+
     /// Migra a tabela em RAM para `pending` e habilita spill. Usado para
     /// converter um modelo já carregado (ex.: via `load_gguf`) em um
     /// shardado, sem precisar retreinar.
@@ -347,6 +366,7 @@ impl HyperCube {
     /// Devolve uma visão emprestada. O merge pendente+antigo usa `scratch`,
     /// reutilizado entre chamadas: não há alocação por consulta.
     pub fn lookup_ctx(&mut self, ctx: &[u128]) -> Option<CandsView<'_>> {
+        self.lookups += 1;
         let k = chave(ctx);
 
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -371,6 +391,7 @@ impl HyperCube {
                 sum = scratch.iter().map(|c| c.count()).sum();
             }
             self.scratch = scratch;
+            self.hits += 1;
             return Some(CandsView { items: &self.scratch, sum });
         }
 
@@ -378,8 +399,12 @@ impl HyperCube {
 
         if let Some(store) = self.shards.as_mut() {
             if let Some(found) = store.get_key(k) {
+                self.hits += 1;
                 return Some(found);
             }
+        }
+        if self.table.get(k).is_some() {
+            self.hits += 1;
         }
         self.table.get(k)
     }

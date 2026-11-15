@@ -371,6 +371,26 @@ fn main() {
 
     let mut grammar = TripleGrammar::new(3);
 
+    // Máscara do CUBO `clause`. O default (DIM_ALL) inclui dimensões que a
+    // inferência não reconstrói (graph, orth, style, syn dependente do
+    // futuro); com elas, a chave do contexto nunca casa na geração e o
+    // modelo cai no unigram. `AMADEUS_DIM_MASK` permite treinar uma chave
+    // compatível com a inferência.
+    if let Ok(s) = std::env::var("AMADEUS_DIM_MASK") {
+        let parsed = if let Some(h) = s.strip_prefix("0x") {
+            u32::from_str_radix(h, 16)
+        } else {
+            s.parse::<u32>()
+        };
+        match parsed {
+            Ok(m) => {
+                grammar.hier.clause.dim_mask = m;
+                println!("  dim_mask do clause: 0x{m:03x}");
+            }
+            Err(_) => eprintln!("  WARN: AMADEUS_DIM_MASK inválida: {s}"),
+        }
+    }
+
     // Habilita spill para os cubos hierárquicos se --spill-dir foi passado
     if let Some(dir) = arg_str("--spill-dir") {
         println!("  Spill habilitado em: {}", dir);
