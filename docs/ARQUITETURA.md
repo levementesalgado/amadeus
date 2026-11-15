@@ -103,6 +103,7 @@ flowchart TD
 | `gerar` | geração, métricas de densidade/lastro, `--continuar`, `--top-p` |
 | `mede_fase0` | PPL held-out no clone controlado, ablações, fumaça |
 | `mede_contexto` | acerto de contexto do CUBO `clause` por ordem, em n-gramas do corpus |
+| `gerar` (com `AMADEUS_DIAG=1`) | taxa por ordem, bigramas gerados vs corpus, controle e aderência do modo SNN |
 | `gen_underworld_gguf` | modelo-demo PCFG (`underworld.gguf`) |
 | `tests/` | GGUF roundtrip/characterization, shard parity/generation, chave canônica, DF, persistência pós-treino |
 
@@ -206,6 +207,10 @@ unigram. Mitigações:
   configuráveis por ambiente (ver §9).
 - Opções de pesquisa: `kn_discount` / `kn_discounts`, `lambdas_by_band`,
   `dim_mask`, `freeze_lambda`, `top_p`.
+- **Contadores de consulta**: `lookups`/`hits` e, por ordem de contexto,
+  `lookups_ordem`/`hits_ordem` (índice = `ctx.len()`, ordem fora do vetor
+  soma só no total). `registrar_hit` mantém a invariante, testada em
+  `tests/contadores_ordem.rs`.
 
 ### 5.3 Hierarquia de 4 níveis
 
@@ -257,6 +262,12 @@ blobs GGUF.
   Medido em held-out por artigo: **73,06% top-1 vs 36,42%** da classe
   majoritária (Fase 0). A SNN **não entra na PPL**; ela só influencia a
   geração (`generate_with_snn`).
+- **A SNN reamostra o lexema.** Em `generate_with_snn` o CUBO prevê
+  `cubo_lex`, `refine_token` deriva features e `sample_cohesive` escolhe o
+  lexema final por features + tópico + sufixo + frequência, **sem o
+  contexto de palavras**. Medido: o lexema final coincide com o previsto
+  pelo CUBO em **1,4%** (v11) e **1,7%** (v12) dos tokens. Ver
+  `docs/EXPERIMENTO_CASOS.md`.
 
 ## 6. Geração
 
@@ -276,10 +287,16 @@ flowchart TD
     H --> I["decompile: frases encadeadas<br/>subword cola só forma existente"]
 ```
 
-- **default** = SNN + coesão (melhor qualidade observada).
-- **`--dois-fases`** = fatorado; só é alcançado com `--sem-snn`. Medido
-  melhor em PPL, mas a geração sem SNN degenera em repetição (Fase 7 §8);
-  fica opt-in.
+- **default** = SNN + coesão. A saída tem **0,6% a 1,1%** de bigramas
+  presentes no corpus e o CUBO é consultado, mas a previsão é descartada
+  em 98% dos tokens (ver §5.6).
+- **cascata (`--sem-snn`)** = `hier.generate`; é o único modo em que o
+  lexema vem do CUBO. Sobe para **16% a 20%** de bigramas do corpus; no
+  v12 o acerto de contexto chega a 26,2% (contra 3,8% do v11).
+- **`--dois-fases`** = fatorado; só é alcançado com `--sem-snn` (sozinho é
+  ignorado). Não consulta o CUBO `clause` e tem a maior aderência ao
+  corpus (**22,2%** de bigramas), mas a geração sem SNN degenera em
+  repetição em outros prompts (Fase 7 §8); fica opt-in.
 - **`--continuar`**: a geração para no primeiro `lex == 0`; o flag retoma
   com o histórico atual, injetando um ponto se o sampler não avançar.
 - **`--top-p P`** (nucleus): corta a cauda de candidatos; reduz a
@@ -373,6 +390,9 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | `AMADEUS_UNIGRAM_WEIGHT` | conforme o modelo | peso do unigram na interpolação |
 | `AMADEUS_TEMP_BAND` | desligado | temperatura por faixa de contagem |
 | `AMADEUS_EXTRA_ROOTS` | — | arquivo de raízes extra para o inventário |
+| `AMADEUS_DIAG` | desligado | liga o diagnóstico de bigramas no `gerar` (corpus, posição, controle, modo SNN) |
+| `AMADEUS_DIAG_CORPUS` | `training/wikipedia_resampled` | corpus do diagnóstico de bigramas |
+| `AMADEUS_DIAG_ARQUIVOS` | 300 | arquivos lidos pelo diagnóstico de bigramas |
 
 ## 10. Lacunas e dívida técnica
 
@@ -385,6 +405,8 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | Fatorado sem SNN degenera | geração opt-in não é utilizável | `triple_grammar.rs` |
 | `underworld/` é seed | 40 palavras + colisão de ids 1–5 | `underworld/` |
 | Prompt OOV vira prefixo | `música` → `mús`, `brasileira` → `brasil` | `gerar.rs` |
+| SNN descarta a previsão do CUBO | o modo padrão não deixa o contexto escolher o lexema | `triple_grammar.rs`, `docs/EXPERIMENTO_CASOS.md` |
+| Sem critério de qualidade da saída | a taxa de consulta ao CUBO não acompanha o texto | `docs/EXPERIMENTO_CASOS.md` §Veredito |
 
 ## 11. Onde ler mais
 
@@ -393,6 +415,8 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | Visão geral e Token7 | `README.md` |
 | Diagramas SVG/PNG + Mermaid | `docs/DIAGRAMAS.md` |
 | Achados medidos | `docs/DESCOBERTAS.md` |
+| Casos: onde a geração perde o contexto | `docs/EXPERIMENTO_CASOS.md` |
+| Experimento v12 (chave sem MORPH) | `docs/EXPERIMENTO_V12.md` |
 | Fase 7 (qualidade, DF, top-p) | `docs/FASE7_QUALIDADE.md` |
 | Plano de fases | `docs/PLANO_FASES.md` |
 | Otimizações e subword | `docs/FASE5_OTIMIZACOES.md` |

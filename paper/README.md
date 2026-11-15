@@ -1,9 +1,11 @@
 # Paper: Memory, You Need More This
 
-Versão 0.2 (32 páginas) do artigo de posição sobre memória, morfologia e
+Versão 0.2 (33 páginas) do artigo de posição sobre memória, morfologia e
 escala, usando a AMADEUS como estudo de caso. Inclui a descoberta da chave
-do CUBO incompatível com a inferência, o v11 com `AMADEUS_DIM_MASK=0x13` e
-os resultados negativos de unidade de contexto e morfologia canônica.
+do CUBO incompatível com a inferência, o v11 com `AMADEUS_DIM_MASK=0x13`,
+os resultados negativos de unidade de contexto, morfologia canônica e v12,
+e a medição de onde a geração perde o contexto (`docs/EXPERIMENTO_CASOS.md`):
+ordem 2, primeira transição e modo SNN descartando a previsão do CUBO.
 
 ## Arquivos
 

@@ -129,7 +129,53 @@ explica a lacuna.
 **Lacuna restante.** A sequência gerada diverge dos n-gramas vistos. Nem o
 resumo da oração, nem a morfologia, nem a composição da chave explicam a
 taxa de 11%. O próximo passo com chance real é atacar a qualidade da
-geração: amostragem, cascata T3/SNN e coerência local.
+geração: amostragem, cascata T3/SNN e coerência local. A seção 8 mede onde
+essa perda acontece.
+
+## 8. Onde a geração perde o contexto (2026-11-15)
+
+Experimento completo em `docs/EXPERIMENTO_CASOS.md`. Cinco medições novas,
+todas com instrumentação versionada.
+
+**Por ordem.** O total de 11% é uma ordem 1 quase perfeita somada a uma
+ordem 2 que não acerta. Padrão SNN, 5 repetições, prompt
+"o Brasil e um pais grande":
+
+| Ordem | v11 | v12 | Corpus (v11, em amostra) |
+|---|---:|---:|---:|
+| n=1 | 95,2% | 99,4% | 97,4% |
+| n=2 | 3,0% | 1,9% | 83,7% |
+| n=3 | 0,0% | 0,0% | 61,5% |
+
+**Por posição.** A primeira transição depois do prompt já falha (0/5 no
+v11 e no v12); não há acúmulo de erro a partir de um começo bom.
+
+**Os bigramas gerados não existem no corpus.** Com 300 arquivos e 155.392
+pares de lexemas (controle de 100,0%), só **1/290 (0,3%)** dos bigramas do
+v11 e **2/300 (0,7%)** do v12 aparecem no corpus. Isso encerra a linha de
+investigação da chave: nenhuma máscara encontraria um par que não existe.
+
+**O modo SNN descarta o contexto previsto.** Em `generate_with_snn`, o
+lexema final vem de `sample_cohesive` (features + tópico + sufixo +
+frequência), não do `cubo_lex`. Medido com `snn_passos`/`snn_mantidos`:
+**4/294 (1,4%)** no v11 e **5/300 (1,7%)** no v12. A taxa de 11% mede a
+consulta de uma previsão que a geração descarta em 98% dos tokens.
+
+**Os modos diferem.** 3 repetições:
+
+| Modo | Modelo | Consulta ao CUBO | Bigramas no corpus |
+|---|---|---:|---:|
+| SNN | v11 | 11,15% | 0,6% |
+| SNN | v12 | 11,35% | 1,1% |
+| cascata | v11 | 3,76% | 20,2% |
+| cascata | v12 | 26,20% | 15,9% |
+| duas fases | v11 | não consulta o CUBO `clause` | 22,2% |
+| duas fases | v12 | não consulta o CUBO `clause` | 22,2% |
+
+A cascata é o único modo em que o contexto governa o lexema, e é onde o
+v12 mostra ganho real (26,20% contra 3,76%). A geração em duas fases usa o
+cubo fatorado e nem consulta o `clause`. `--dois-fases` sozinho é
+ignorado: precisa de `--sem-snn`.
 
 **Artefatos.** `training/wikipedia_v10.gguf` + `training/spills/v10`
 (68 shards, 758 MB); `training/wikipedia_v11.gguf` + `training/spills/v11`

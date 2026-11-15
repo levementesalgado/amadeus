@@ -154,6 +154,11 @@ pub struct HyperCube {
     /// se o artefato realmente aplica o CUBO ou cai no unigram.
     pub lookups: u64,
     pub hits: u64,
+    /// Contadores por ordem de contexto (`ctx.len()`): índice 0 não usado.
+    /// Permitem ver se a geração acerta ordem 1 e perde nas ordens maiores,
+    /// ou se erra já na ordem 1.
+    pub lookups_ordem: Vec<u64>,
+    pub hits_ordem: Vec<u64>,
     /// Reuso do buffer de merge entre `pending` e shard. Evita alocar por consulta.
     scratch: Vec<Candidate>,
     /// A cada quantos contextos acumulados acontece o flush.
@@ -201,6 +206,8 @@ impl HyperCube {
             pending: CtxTable::new(),
             lookups: 0,
             hits: 0,
+            lookups_ordem: vec![0u64; order + 1],
+            hits_ordem: vec![0u64; order + 1],
             scratch: Vec::new(),
             spill_threshold: std::env::var("AMADEUS_SPILL_THRESHOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000_000),
             dim_mask: DIM_ALL,
@@ -366,7 +373,11 @@ impl HyperCube {
     /// Devolve uma visão emprestada. O merge pendente+antigo usa `scratch`,
     /// reutilizado entre chamadas: não há alocação por consulta.
     pub fn lookup_ctx(&mut self, ctx: &[u128]) -> Option<CandsView<'_>> {
+        let n = ctx.len();
         self.lookups += 1;
+        if n < self.lookups_ordem.len() {
+            self.lookups_ordem[n] += 1;
+        }
         let k = chave(ctx);
 
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -391,7 +402,7 @@ impl HyperCube {
                 sum = scratch.iter().map(|c| c.count()).sum();
             }
             self.scratch = scratch;
-            self.hits += 1;
+            self.registrar_hit(n);
             return Some(CandsView { items: &self.scratch, sum });
         }
 
@@ -399,14 +410,26 @@ impl HyperCube {
 
         if let Some(store) = self.shards.as_mut() {
             if let Some(found) = store.get_key(k) {
+                // Campos disjuntos: não dá para chamar `self.registrar_hit`
+                // enquanto `found` empresta `self.shards`.
                 self.hits += 1;
+                if n < self.hits_ordem.len() {
+                    self.hits_ordem[n] += 1;
+                }
                 return Some(found);
             }
         }
         if self.table.get(k).is_some() {
-            self.hits += 1;
+            self.registrar_hit(n);
         }
         self.table.get(k)
+    }
+
+    fn registrar_hit(&mut self, ordem: usize) {
+        self.hits += 1;
+        if ordem < self.hits_ordem.len() {
+            self.hits_ordem[ordem] += 1;
+        }
     }
 
     pub fn train(&mut self, tokens: &[Token7], clause_depths: &[u8]) {

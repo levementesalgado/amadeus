@@ -349,6 +349,148 @@ impl Lexico {
     }
 }
 
+/// Diagnóstico de bigramas (`AMADEUS_DIAG=1`).
+///
+/// Responde a uma pergunta diferente da taxa de acerto: os bigramas de
+/// **lexema** que a geração produz existem no corpus? A tabela do CUBO pode
+/// errar por composição de chave (morph/punct), mas se o par de palavras nem
+/// aparece no corpus a causa é a sequência gerada, não a chave.
+///
+/// Variáveis: `AMADEUS_DIAG_CORPUS` (padrão `training/wikipedia_resampled`),
+/// `AMADEUS_DIAG_ARQUIVOS` (padrão 300).
+fn diagnostico_bigramas(g: &TripleGrammar, lexico: &Lexico, seqs: &[Vec<Token7>], offset: usize) {
+    use std::collections::HashSet;
+
+    let corpus = std::env::var("AMADEUS_DIAG_CORPUS")
+        .unwrap_or_else(|_| "training/wikipedia_resampled".into());
+    let arquivos: usize = std::env::var("AMADEUS_DIAG_ARQUIVOS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+
+    let mut pares: HashSet<(u32, u32)> = HashSet::new();
+    // Controle do instrumento: bigramas de linhas do próprio corpus devem
+    // estar no conjunto quase sempre; se não estiverem, a medição está
+    // errada (tokenização, filtro ou corpus diferente).
+    let mut amostra: Vec<Vec<u32>> = Vec::new();
+    let mut lidos = 0usize;
+    if let Ok(dir) = std::fs::read_dir(&corpus) {
+        for entry in dir.flatten().take(arquivos) {
+            let p = entry.path();
+            if p.extension().map(|e| e != "txt").unwrap_or(true) {
+                continue;
+            }
+            let Ok(txt) = std::fs::read_to_string(&p) else { continue };
+            lidos += 1;
+            for linha in txt.lines() {
+                // Mesmo tokenizador da geração (inclui fallback de
+                // subpalavra), senão palavras partidas em `classific` +
+                // `ação` no treino nunca casariam com a forma inteira.
+                let (tokens, _) = lexico.compilar(linha);
+                let ids: Vec<u32> = tokens.iter().map(|t| t.lex).collect();
+                for par in ids.windows(2) {
+                    pares.insert((par[0], par[1]));
+                }
+                if amostra.len() < 300 && ids.len() >= 2 {
+                    amostra.push(ids);
+                }
+            }
+        }
+    }
+
+    // Buckets de posição: 1, 2, 3, 4..10, 11+.
+    let mut tot = [0usize; 5];
+    let mut hit = [0usize; 5];
+    let mut faltando: Vec<(u32, u32)> = Vec::new();
+    let mut exemplo: Vec<String> = Vec::new();
+    for seq in seqs {
+        for i in offset..seq.len() {
+            if i == 0 {
+                continue;
+            }
+            let a = seq[i - 1].lex;
+            let b = seq[i].lex;
+            if a == 0 || b == 0 || a == LEX_UNK || b == LEX_UNK {
+                continue;
+            }
+            let pos = i - offset + 1;
+            let bucket = match pos {
+                1 => 0,
+                2 => 1,
+                3 => 2,
+                4..=10 => 3,
+                _ => 4,
+            };
+            tot[bucket] += 1;
+            if pares.contains(&(a, b)) {
+                hit[bucket] += 1;
+            } else if faltando.len() < 40 {
+                faltando.push((a, b));
+                if exemplo.len() < 8 {
+                    let fa = |l: u32| {
+                        g.lex_forms
+                            .get(l as usize)
+                            .filter(|f| !f.is_empty())
+                            .cloned()
+                            .unwrap_or_else(|| "?".into())
+                    };
+                    exemplo.push(format!("{} {}", fa(a), fa(b)));
+                }
+            }
+        }
+    }
+
+    let mut c_tot = 0usize;
+    let mut c_hit = 0usize;
+    for ids in &amostra {
+        for par in ids.windows(2) {
+            c_tot += 1;
+            if pares.contains(&(par[0], par[1])) {
+                c_hit += 1;
+            }
+        }
+    }
+
+    let soma: usize = tot.iter().sum();
+    let acertos: usize = hit.iter().sum();
+    println!();
+    println!(
+        "▸ diag bigramas: {} sequência(s), corpus {} ({} arquivos, {} pares)",
+        seqs.len(),
+        corpus,
+        lidos,
+        pares.len()
+    );
+    println!(
+        "  bigramas gerados no corpus: {acertos}/{soma} ({:.1}%)",
+        acertos as f64 / soma.max(1) as f64 * 100.0
+    );
+    println!(
+        "  controle (linhas do corpus): {c_hit}/{c_tot} ({:.1}%)",
+        c_hit as f64 / c_tot.max(1) as f64 * 100.0
+    );
+    let nomes = ["1", "2", "3", "4-10", "11+"];
+    for (k, nome) in nomes.iter().enumerate() {
+        println!(
+            "  posição {nome}: {}/{} ({:.1}%)",
+            hit[k],
+            tot[k],
+            hit[k] as f64 / tot[k].max(1) as f64 * 100.0
+        );
+    }
+    if !exemplo.is_empty() {
+        println!("  exemplos fora do corpus: {}", exemplo.join(" | "));
+    }
+    if g.snn_passos > 0 {
+        println!(
+            "  modo SNN: lexema final manteve a previsão do CUBO em {}/{} ({:.1}%)",
+            g.snn_mantidos,
+            g.snn_passos,
+            g.snn_mantidos as f64 / g.snn_passos as f64 * 100.0
+        );
+    }
+}
+
 fn main() {
     let cfg = parse_args();
 
@@ -437,6 +579,9 @@ fn main() {
         Modo::Cascata
     };
     let mut tempos = Vec::with_capacity(cfg.reps);
+    // Sequências completas (semente + gerado) para o diagnóstico opcional
+    // de bigramas (`AMADEUS_DIAG=1`).
+    let mut seqs: Vec<Vec<Token7>> = Vec::new();
 
     for rep in 0..cfg.reps {
         // Varia a semente por repetição, mantendo a primeira igual ao `--seed`.
@@ -499,6 +644,7 @@ fn main() {
 
         if let Some(out) = saida {
             let novos = out.len().saturating_sub(seed.len());
+            seqs.push(out.clone());
             println!();
             println!("[{rep}] {}", Lexico::decompilar(&g, &out));
             if cfg.verboso {
@@ -534,6 +680,10 @@ fn main() {
         }
     }
 
+    if std::env::var("AMADEUS_DIAG").is_ok_and(|v| v != "0") {
+        diagnostico_bigramas(&g, &lexico, &seqs, seed.len());
+    }
+
     let total: f64 = tempos.iter().sum();
     let tokens = cfg.reps * cfg.n;
     println!();
@@ -549,5 +699,16 @@ fn main() {
             "▸ contexto: {ht}/{lk} consultas acertaram ({:.2}%); o resto caiu no unigram",
             ht as f64 / lk as f64 * 100.0
         );
+        let por_ordem: Vec<String> = (1..g.hier.clause.lookups_ordem.len())
+            .filter(|&n| g.hier.clause.lookups_ordem[n] > 0)
+            .map(|n| {
+                let l = g.hier.clause.lookups_ordem[n];
+                let h = g.hier.clause.hits_ordem[n];
+                format!("n={n}: {h}/{l} ({:.1}%)", h as f64 / l as f64 * 100.0)
+            })
+            .collect();
+        if !por_ordem.is_empty() {
+            println!("▸ por ordem: {}", por_ordem.join(" | "));
+        }
     }
 }
