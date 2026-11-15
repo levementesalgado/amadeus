@@ -268,6 +268,12 @@ blobs GGUF.
   contexto de palavras**. Medido: o lexema final coincide com o previsto
   pelo CUBO em **1,4%** (v11) e **1,7%** (v12) dos tokens. Ver
   `docs/EXPERIMENTO_CASOS.md`.
+- **Condicionamento opcional ao contexto.** `sample_cohesive_ctx` faz
+  produto de especialistas `P(w) ∝ P_ctx(w)^w · P_coeso(w)^(1-w)`.
+  `w = 0` reproduz o comportamento antigo; `w = 1` deixa o contexto
+  ordenar dentro do suporte coeso. Medido com `--ctx 1.0`: bigramas de
+  corpus sobem de 0,4% para 38,2% (v11) e de 2,0% para 45,6% (v12). Ver
+  `docs/EXPERIMENTO_SNN_CTX.md`.
 
 ## 6. Geração
 
@@ -287,9 +293,12 @@ flowchart TD
     H --> I["decompile: frases encadeadas<br/>subword cola só forma existente"]
 ```
 
-- **default** = SNN + coesão. A saída tem **0,6% a 1,1%** de bigramas
+- **default** = SNN + coesão. A saída tem **0,4% a 2,0%** de bigramas
   presentes no corpus e o CUBO é consultado, mas a previsão é descartada
-  em 98% dos tokens (ver §5.6).
+  em 98% dos tokens (ver §5.6). Com `--ctx W` (ou `AMADEUS_SNN_CTX=W`) o
+  contexto entra no produto de especialistas; `W = 1,0` é o melhor valor
+  medido (38,2% a 45,6% de bigramas), mas o padrão continua `W = 0` até
+  haver avaliação subjetiva.
 - **cascata (`--sem-snn`)** = `hier.generate`; é o único modo em que o
   lexema vem do CUBO. Sobe para **16% a 20%** de bigramas do corpus; no
   v12 o acerto de contexto chega a 26,2% (contra 3,8% do v11).
@@ -393,6 +402,7 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | `AMADEUS_DIAG` | desligado | liga o diagnóstico de bigramas no `gerar` (corpus, posição, controle, modo SNN) |
 | `AMADEUS_DIAG_CORPUS` | `training/wikipedia_resampled` | corpus do diagnóstico de bigramas |
 | `AMADEUS_DIAG_ARQUIVOS` | 300 | arquivos lidos pelo diagnóstico de bigramas |
+| `AMADEUS_SNN_CTX` | 0 | peso do contexto no modo SNN (0 a 1); equivalente a `gerar --ctx W` |
 
 ## 10. Lacunas e dívida técnica
 
@@ -407,6 +417,7 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | Prompt OOV vira prefixo | `música` → `mús`, `brasileira` → `brasil` | `gerar.rs` |
 | SNN descarta a previsão do CUBO | o modo padrão não deixa o contexto escolher o lexema | `triple_grammar.rs`, `docs/EXPERIMENTO_CASOS.md` |
 | Sem critério de qualidade da saída | a taxa de consulta ao CUBO não acompanha o texto | `docs/EXPERIMENTO_CASOS.md` §Veredito |
+| `--ctx 1.0` é candidato, não padrão | melhor aderência ao corpus, mas falta avaliação subjetiva | `docs/EXPERIMENTO_SNN_CTX.md` |
 
 ## 11. Onde ler mais
 
@@ -416,6 +427,7 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | Diagramas SVG/PNG + Mermaid | `docs/DIAGRAMAS.md` |
 | Achados medidos | `docs/DESCOBERTAS.md` |
 | Casos: onde a geração perde o contexto | `docs/EXPERIMENTO_CASOS.md` |
+| SNN condicionada ao contexto | `docs/EXPERIMENTO_SNN_CTX.md` |
 | Experimento v12 (chave sem MORPH) | `docs/EXPERIMENTO_V12.md` |
 | Fase 7 (qualidade, DF, top-p) | `docs/FASE7_QUALIDADE.md` |
 | Plano de fases | `docs/PLANO_FASES.md` |

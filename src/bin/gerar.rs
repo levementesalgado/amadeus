@@ -58,6 +58,8 @@ struct Cfg {
     continuar: bool,
     /// Amostragem nucleus (Fase 7). 0 = desligada.
     top_p: f32,
+    /// Peso do contexto no modo SNN (`--ctx`). 0 = coesão pura.
+    ctx: f64,
     prompt: String,
 }
 
@@ -82,7 +84,10 @@ fn uso() -> ! {
          \n\
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
          \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
-         \x20      --continuar  --top-p P  --verboso"
+         \x20      --continuar  --top-p P  --ctx W  --verboso\n\
+         \n\
+         --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
+         \x20        dentro do suporte coeso. 0 = coesão pura (padrão)."
     );
     std::process::exit(2);
 }
@@ -102,6 +107,7 @@ fn parse_args() -> Cfg {
         verboso: false,
         continuar: false,
         top_p: 0.0,
+        ctx: 0.0,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -126,6 +132,9 @@ fn parse_args() -> Cfg {
             "--dois-fases" => cfg.dois_fases = true,
             "--continuar" => cfg.continuar = true,
             "--top-p" => cfg.top_p = val("--top-p").parse().unwrap_or(0.0),
+            "--ctx" => {
+                cfg.ctx = val("--ctx").parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0)
+            }
             "--verboso" => cfg.verboso = true,
             "-h" | "--help" => uso(),
             outra if outra.starts_with("--") => {
@@ -509,6 +518,7 @@ fn main() {
         g.exploration_rate = e;
     }
     g.hier.clause.top_p = cfg.top_p;
+    g.snn_ctx_weight = cfg.ctx;
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
 

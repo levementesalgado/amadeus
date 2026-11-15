@@ -210,12 +210,11 @@ Detalhe de interface: `--dois-fases` sozinho é ignorado, porque
 
 ## Próximo passo com chance real
 
-Atacar a etapa que reamostra o lexema no modo SNN. Duas opções medidas são
-possíveis, ambas para depois:
-
-- tornar `sample_cohesive` condicionada ao contexto (hoje ela só vê
-  features, tópico e sufixo), ou
-- promover a cascata a padrão e medir qualidade com o mesmo protocolo.
+Atacar a etapa que reamostra o lexema no modo SNN. As duas opções foram
+implementadas e medidas em `docs/EXPERIMENTO_SNN_CTX.md`: condicionar
+`sample_cohesive` ao contexto (`--ctx 1.0`) leva os bigramas de corpus a
+38,2% (v11) e 45,6% (v12); promover a cascata a padrão foi rejeitada por
+dominância.
 
 Antes de qualquer troca de padrão, é preciso um critério de qualidade que
 não seja a taxa de consulta, porque este experimento mostrou que ela não
