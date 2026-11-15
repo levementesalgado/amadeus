@@ -185,9 +185,10 @@ unigram. Mitigações:
 - `gerar` imprime `contexto: hits/lookups`. Sem isso, memória inacessível
   e ausência de memória produzem o mesmo texto.
 - V11 medido: n-gramas do corpus 81,3% (n=1 97,4%, n=2 83,7%, n=3 61,5%;
-  em amostra) e geração real **11,15%**. A lacuna restante é a unidade de
-  contexto: o treino precede a oração com um resumo e a geração plana da
-  SNN não o reproduz.
+  em amostra) e geração real **11,15%**. Reproduzir a unidade de contexto
+  do treino (`[resumo, tokens da oração]`) deu **10,89%**, sem ganho:
+  o resumo não explica a lacuna. Restam a morfologia amostrada e a
+  divergência da sequência gerada.
 
 ### 5.2 `HyperCube`
 

@@ -110,9 +110,16 @@ geração não reproduzia:
 taxa é 11,15% (199/1.785), contra 0,10% do v10. O ganho é de duas ordens de
 magnitude, mas a maior parte ainda cai no unigram.
 
-**Lacuna restante.** O treino precede cada oração com um token de resumo;
-a geração plana da SNN não reproduz essa unidade. A próxima correção é
-gerar com o mesmo contexto do treino, não apenas a mesma máscara.
+**Hipótese descartada.** O treino precede cada oração com um token de
+resumo, e a geração plana da SNN não reproduzia essa unidade. Testou-se
+gerar com `[resumo, tokens da oração]`, fechando na mesma pontuação do
+treino: **10,89%** (189/1.735), sem ganho sobre 11,15%. O resumo não
+explica a lacuna.
+
+**Lacuna restante.** A morfologia amostrada pelo T2 pode não coincidir com
+a do corpus, e a sequência gerada diverge dos n-gramas vistos. Próximos
+testes: chave sem `MORPH` com retreino, ou condicionar a morfologia ao
+lexema.
 
 **Artefatos.** `training/wikipedia_v10.gguf` + `training/spills/v10`
 (68 shards, 758 MB); `training/wikipedia_v11.gguf` + `training/spills/v11`
