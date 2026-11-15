@@ -53,7 +53,10 @@ v11, sem ganho material. O v11 permanece como modelo medido; o v12 fica
 como artefato experimental (`docs/EXPERIMENTO_V12.md`). O experimento de
 casos mostrou que a taxa de 11% mede a consulta ao CUBO e não a saída: o
 modo SNN descarta a previsão em 98% dos tokens, e os bigramas gerados
-quase não existem no corpus (`docs/EXPERIMENTO_CASOS.md`). O subword continua opt-in
+quase não existem no corpus (`docs/EXPERIMENTO_CASOS.md`). Condicionar a
+SNN ao contexto (`--ctx 1.0`) sobe os bigramas de corpus de 0,4% para
+38,2% no v11 e de 2,0% para 45,6% no v12, com lastro muito melhor; fica
+opt-in até a avaliação subjetiva (`docs/EXPERIMENTO_SNN_CTX.md`). O subword continua opt-in
 (`AMADEUS_SUBWORD=1`); o default é sem subword. `underworld.gguf` (230 KB)
 é o modelo-demo PCFG, não o modelo de produção.
 
@@ -319,6 +322,7 @@ cargo run --release --bin controle_ngram             # controle n-gram
 cargo run --release --bin diagnose_chave             # diagnóstico da chave canônica
 cargo run --release --bin mede_contexto              # acerto de contexto do CUBO por ordem
 AMADEUS_DIAG=1 cargo run --release --bin gerar -- "prompt"  # + bigramas, posição e modo SNN
+cargo run --release --bin gerar -- --ctx 1.0 "prompt"       # SNN condicionada ao contexto
 ```
 
 ```bash
@@ -347,6 +351,7 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
 | A taxa de 11% mede a consulta, não a saída | no modo SNN o CUBO é descartado em 98% dos tokens | `docs/EXPERIMENTO_CASOS.md` §Resultado 4 |
 | Bigramas gerados quase não existem no corpus | 0,3% a 1,1% no modo padrão; 16% a 22% na cascata e em duas fases | `docs/EXPERIMENTO_CASOS.md` §Resultado 3 |
 | `--dois-fases` sozinho é ignorado | só vale com `--sem-snn` | `src/bin/gerar.rs`, `docs/ARQUITETURA.md` §6 |
+| `--ctx 1.0` é candidato, não padrão | melhor aderência ao corpus e lastro, mas falta avaliação subjetiva | `docs/EXPERIMENTO_SNN_CTX.md` |
 
 ## 13. Histórico (resumo, sem repetir os textos antigos)
 
@@ -377,6 +382,12 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
   quase não existem no corpus (0,3% no v11). O modo SNN descarta a previsão
   do CUBO em 98% dos tokens; a cascata usa o contexto e sobe para 16% a
   20% de bigramas do corpus. Ver `docs/EXPERIMENTO_CASOS.md`.
+- **2026-11-15 (SNN condicionada ao contexto):** produto de especialistas
+  entre a distribuição do CUBO e o score coeso (`--ctx W`). Com
+  `--ctx 1.0` os bigramas de corpus vão a 38,2% (v11) e 45,6% (v12), e as
+  palavras raras por sequência caem de 24 para menos de 1. A hipótese de
+  promover a cascata a padrão foi rejeitada por dominância. O padrão segue
+  `w = 0` até a avaliação subjetiva (`docs/EXPERIMENTO_SNN_CTX.md`).
 
 ## 14. Estrutura de diretórios
 
@@ -438,6 +449,7 @@ consultá-lo.
 | `docs/RETREINO_14M_V5.md` | re-treino de 14M tokens do v5 e re-medição de prompt/top-1000 |
 | `docs/EXPERIMENTO_V12.md` | v12 concluído: chave sem MORPH deu 11,37% na geração, hipótese rejeitada |
 | `docs/EXPERIMENTO_CASOS.md` | onde a geração perde o contexto: por ordem, posição, modo e caso; SNN descarta o CUBO |
+| `docs/EXPERIMENTO_SNN_CTX.md` | SNN condicionada ao contexto: produto de especialistas, grade de pesos, lastro e decisão |
 
 ### 15.4 Experimentos negativos
 
@@ -480,7 +492,7 @@ seção 7 de `docs/DESCOBERTAS.md`.
 | `src/amadeus_m/` | núcleo: `compiler`, `token7`, `hypercube`, `ctx_table`, `shard`, `hierarchical`, `syntax`, `semantics`, `triple_grammar`, SNN |
 | `src/bin/` | binários de treino, geração, medição e diagnóstico (seção 11) |
 | `src/quant/`, `src/tensor/` | GGUF e operações tensoriais compartilhadas |
-| `tests/` | 13 arquivos de integração, 74 testes, além de 16 na biblioteca |
+| `tests/` | 15 arquivos de integração, 78 testes, além de 16 na biblioteca |
 | `training/` | GGUFs, `.bin` e shards (fora do git); v11 é o modelo medido, v12 é experimental |
 | `underworld/` | seed linguística de 40 palavras usada pelo modelo-demo PCFG |
 | `data/morfessor_roots.txt` | 1.074 raízes extras usadas no treino e no prompt |

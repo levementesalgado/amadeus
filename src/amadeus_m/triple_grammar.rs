@@ -79,6 +79,10 @@ pub struct TripleGrammar {
     /// de reamostragem.
     pub snn_passos: u64,
     pub snn_mantidos: u64,
+    /// Peso do contexto no modo SNN (`0` = comportamento antigo, `1` = só
+    /// contexto dentro do suporte coeso). Ver `sample_cohesive_ctx`.
+    /// `gerar --ctx W` define; `AMADEUS_SNN_CTX` é a forma equivalente.
+    pub snn_ctx_weight: f64,
 }
 
 impl TripleGrammar {
@@ -125,6 +129,7 @@ impl TripleGrammar {
             factored: None,
             snn_passos: 0,
             snn_mantidos: 0,
+            snn_ctx_weight: 0.0,
         }
     }
 
@@ -550,16 +555,17 @@ impl TripleGrammar {
         sigmoid
     }
 
-    /// Amostragem com coesão: combina T3 (morfologia) + GRAPH (semântica)
-    /// Retorna o lex_id mais coerente
-    pub fn sample_cohesive(
+    /// Candidatos coesos com score (features + tópico + sufixo + frequência).
+    /// Extraído de `sample_cohesive` para permitir combinar o score com a
+    /// distribuição de contexto em `sample_cohesive_ctx`.
+    fn cohesive_scored(
         &mut self,
         morph: u16,
         syn_func: u8,
         style: u16,
         cls: u8,
         temperature: f32,
-    ) -> u32 {
+    ) -> Vec<(u32, f64)> {
         let temp = temperature.max(0.01);
 
         // 1. Buscar candidatos do T3 (morfologicamente corretos)
@@ -589,7 +595,7 @@ impl TripleGrammar {
         };
 
         if candidates.is_empty() {
-            return 0;
+            return Vec::new();
         }
 
         // 2. Para cada candidato, calcular score combinado:
@@ -628,12 +634,27 @@ impl TripleGrammar {
             })
             .collect();
 
-        // 3. Amostrar da distribuição combinada
+        scored
+    }
+
+    /// Amostragem com coesão: combina T3 (morfologia) + GRAPH (semântica)
+    /// Retorna o lex_id mais coerente
+    pub fn sample_cohesive(
+        &mut self,
+        morph: u16,
+        syn_func: u8,
+        style: u16,
+        cls: u8,
+        temperature: f32,
+    ) -> u32 {
+        let scored = self.cohesive_scored(morph, syn_func, style, cls, temperature);
+        if scored.is_empty() {
+            return 0;
+        }
         let sum: f64 = scored.iter().map(|(_, s)| s).sum();
         if sum <= 0.0 {
-            return candidates[0].0;
+            return scored[0].0;
         }
-
         let mut r = self.rng.f64() * sum;
         for &(id, score) in &scored {
             r -= score;
@@ -642,7 +663,65 @@ impl TripleGrammar {
             }
         }
 
-        scored.last().map(|&(id, _)| id).unwrap_or(candidates[0].0)
+        scored.last().map(|&(id, _)| id).unwrap_or(scored[0].0)
+    }
+
+    /// Amostragem coesa **condicionada ao contexto**.
+    ///
+    /// Produto de especialistas entre a distribuição do CUBO `clause`
+    /// (`ctx`) e o score coeso (`cohesive_scored`):
+    /// `P(w) ∝ P_ctx(w)^w · P_coeso(w)^(1-w)`, com `w` em [0,1].
+    /// `w = 0` reproduz `sample_cohesive`; `w = 1` usa só o contexto.
+    /// A temperatura é aplicada uma vez, no final.
+    pub fn sample_cohesive_ctx(
+        &mut self,
+        morph: u16,
+        syn_func: u8,
+        style: u16,
+        cls: u8,
+        temperature: f32,
+        ctx: &HashMap<u32, f32>,
+        ctx_weight: f64,
+    ) -> u32 {
+        // Sem temperatura na base: ela é aplicada uma vez no combinado.
+        let base = self.cohesive_scored(morph, syn_func, style, cls, 1.0);
+        if base.is_empty() {
+            return 0;
+        }
+        let sum_base: f64 = base.iter().map(|(_, s)| *s).sum();
+        if sum_base <= 0.0 {
+            return base[0].0;
+        }
+        let w = ctx_weight.clamp(0.0, 1.0);
+        let t = temperature.max(0.01) as f64;
+        let eps = 1e-12;
+        let mut probs: Vec<(u32, f64)> = base
+            .iter()
+            .map(|&(id, s)| {
+                let pc = (s / sum_base).max(eps);
+                let px = (ctx.get(&id).copied().unwrap_or(0.0) as f64).max(eps);
+                let combined = (1.0 - w) * pc.ln() + w * px.ln();
+                (id, (combined / t).exp())
+            })
+            .collect();
+        if probs.is_empty() {
+            return 0;
+        }
+        let sum: f64 = probs.iter().map(|(_, s)| *s).sum();
+        if sum <= 0.0 || !sum.is_finite() {
+            return base[0].0;
+        }
+        // Ordem estável por lexema: a varredura cumulativa não pode depender
+        // da ordem de iteração do HashMap.
+        probs.sort_unstable_by_key(|&(id, _)| id);
+        let mut r = self.rng.f64() * sum;
+        for &(id, s) in &probs {
+            r -= s;
+            if r <= 0.0 {
+                return id;
+            }
+        }
+        probs.last().map(|&(id, _)| id).unwrap_or(base[0].0)
     }
 
     // ─── Backoff estruturado: CUBO → classe → T3 refina ───
@@ -1358,11 +1437,35 @@ impl TripleGrammar {
             // 3. SNN prediz classe MODOS (recorrente: membrana persiste)
             let snn_class = self.snn_sample_recurrent(refined.morph, refined.syn_func, refined.style, cubo_lex) as u8;
 
-            // 4. Amostragem coesa (T3 + GRAPH)
-            let cohesive_lex = self.sample_cohesive(
-                refined.morph, refined.syn_func, refined.style,
-                snn_class, temp,
-            );
+            // 4. Amostragem coesa (T3 + GRAPH). Com `AMADEUS_SNN_CTX=w`
+            // (0 < w ≤ 1), o produto de especialistas inclui a distribuição
+            // do CUBO para o contexto, em vez de descartá-la no passo 5.
+            let ctx_weight: f64 = if self.snn_ctx_weight > 0.0 {
+                self.snn_ctx_weight
+            } else {
+                std::env::var("AMADEUS_SNN_CTX")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0)
+            };
+            let cohesive_lex = if ctx_weight > 0.0 {
+                let p_ctx = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
+                    self.hier.clause.lex_dist(
+                        &syn_history, &clause_depths, Some(&self.graph), self.graph_alpha,
+                    )
+                } else {
+                    self.hier.clause.lex_dist(&syn_history, &clause_depths, None, 0.0)
+                };
+                self.sample_cohesive_ctx(
+                    refined.morph, refined.syn_func, refined.style,
+                    snn_class, temp, &p_ctx, ctx_weight,
+                )
+            } else {
+                self.sample_cohesive(
+                    refined.morph, refined.syn_func, refined.style,
+                    snn_class, temp,
+                )
+            };
 
             // 5. Se SNN confirma classe, usar coesa; senão, fallback
             let final_lex = if cohesive_lex != 0 {

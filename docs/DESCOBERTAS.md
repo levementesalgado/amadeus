@@ -182,3 +182,32 @@ ignorado: precisa de `--sem-snn`.
 (58 shards, 662 MB, `0x13`, modelo medido); `training/wikipedia_v12.gguf`
 + `training/spills/v12` (56 shards canônicos, 642 MB, `0x11`,
 experimento).
+
+## 9. Condicionar a SNN ao contexto (2026-11-15)
+
+Experimento completo em `docs/EXPERIMENTO_SNN_CTX.md`. O modo SNN
+descartava a previsão do CUBO em 98% dos tokens. `sample_cohesive_ctx`
+combina a distribuição do contexto com o score coeso por produto de
+especialistas, `P(w) ∝ P_ctx(w)^w · P_coeso(w)^(1-w)`, atrás de
+`--ctx W` / `AMADEUS_SNN_CTX`.
+
+Agregado de 3 prompts × 3 repetições, bigramas gerados presentes no
+corpus:
+
+| Config | v11 | v12 |
+|---|---:|---:|
+| SNN puro | 0,4% | 2,0% |
+| `--ctx 0.7` | 16,6% | 19,2% |
+| `--ctx 1.0` | **38,2%** | **45,6%** |
+| cascata | 21,7% | 18,1% |
+| duas fases | 22,8% | 22,6% |
+
+Com `--ctx 1.0` o lastro também muda: palavras raras por sequência caem de
+24 para menos de 1 e a contagem unigram média sobe de ~5 mil para ~52-62
+mil. No v12 a ordem 2 do CUBO acerta 64,3% com `--ctx 1.0` (contra 5,9%
+no SNN puro).
+
+**Decisão.** O padrão segue `w = 0`: há número positivo, mas falta a
+avaliação subjetiva do texto. A hipótese de promover a cascata a padrão
+foi rejeitada por dominância (18% a 22% de bigramas, abaixo do `--ctx 1.0`
+nos dois modelos).

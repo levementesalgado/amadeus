@@ -826,6 +826,66 @@ justifique trocar o padrão. O próximo passo exige um critério de qualidade
 que não seja a taxa de consulta, porque este experimento mostrou que ela
 não acompanha a saída.
 
+\subsection{Geração condicionada ao contexto}
+\label{sec:ctx}
+
+Se o modo padrão descarta a previsão do CUBO, o passo seguinte é fazer o
+contexto sobreviver à reamostragem. A alteração mantém o filtro
+morfológico e combina duas distribuições por produto de especialistas: a
+do CUBO para o histórico, \(P_{\mathrm{ctx}}(w)\), e o score coeso sobre
+o suporte compatível com morfologia, sintaxe e estilo,
+\(P_{\mathrm{coeso}}(w)\):
+\begin{equation}
+P(w) \;\propto\; P_{\mathrm{ctx}}(w)^{w} \cdot
+P_{\mathrm{coeso}}(w)^{1-w}, \qquad w \in [0,1].
+\label{eq:ctx}
+\end{equation}
+Com \(w=0\) o gerador usa o caminho anterior, sem mudança de padrão; com
+\(w=1\) o contexto ordena os candidatos dentro do suporte coeso. A
+temperatura é aplicada uma vez, no final. O parâmetro é acessível por
+\code{--ctx W} e pela variável \code{AMADEUS\_SNN\_CTX}.
+
+O protocolo repete o do diagnóstico: três prompts, três repetições, dois
+modelos, e a mesma métrica de bigramas presentes no corpus. A
+Tabela~\ref{tab:ctx} agrega as nove sequências por configuração.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Bigramas gerados presentes no corpus e taxa de consulta ao CUBO,
+por peso de contexto. Três prompts e três repetições por célula.}
+\label{tab:ctx}
+\begin{tabular}{lrrrr}
+\toprule
+Configuração & v11 bigramas & v12 bigramas & v11 consulta & v12 consulta \\
+\midrule
+SNN puro & 0,4\% & 2,0\% & 11,2\% & 12,0\% \\
+\code{--ctx 0.5} & 5,3\% & 8,5\% & 12,2\% & 13,6\% \\
+\code{--ctx 0.7} & 16,6\% & 19,2\% & 13,5\% & 15,5\% \\
+\code{--ctx 1.0} & \textbf{38,2\%} & \textbf{45,6\%} & 15,8\% & 20,7\% \\
+cascata & 21,7\% & 18,1\% & 3,8\% & 26,2\% \\
+duas fases & 22,8\% & 22,6\% & não consulta & não consulta \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A aderência ao corpus sai de \(0{,}4\%\) para \(38{,}2\%\) no v11 e de
+\(2{,}0\%\) para \(45{,}6\%\) no v12. O lastro acompanha: as palavras
+raras por sequência caem de \(24\) para menos de \(1\), e a contagem
+unigram média das palavras geradas sobe de cerca de \(5\) mil para
+\(52\) a \(62\) mil. No v12, a ordem 2 do CUBO acerta \(64{,}3\%\) com
+\code{--ctx 1.0}, contra \(5{,}9\%\) no SNN puro. O custo é uma segunda
+avaliação da distribuição: \code{160} a \code{175} tokens por segundo,
+contra cerca de \code{200} do SNN puro.
+
+A segunda hipótese, promover a cascata a padrão, foi rejeitada por
+dominância. A cascata fica em \(18{,}1\%\) a \(21{,}7\%\) de bigramas,
+abaixo do \code{--ctx 1.0} nos dois modelos, e no v11 ainda sofre com a
+chave que inclui \code{MORPH}. Nenhum dos dois foi promovido a padrão: há
+número positivo, mas a decisão de trocar o modo de geração depende de uma
+avaliação de texto que este artigo não faz. O padrão segue em \(w=0\), e
+o \code{--ctx 1.0} fica como candidato medido.
+
 \section{O modelo estatístico}
 \label{sec:modelo}
 
@@ -1287,12 +1347,13 @@ resultado, porque a entrada codifica a própria classe e infla o top-1.
 
 Os comandos estão no Apêndice~\ref{app:reproducao}. A mesma semente
 produz a mesma saída entre processos. A suíte de biblioteca soma 16/16 em
-\code{cargo test --release --lib}. A suíte de integração soma 74 testes em
-treze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
+\code{cargo test --release --lib}. A suíte de integração soma 78 testes em
+quinze arquivos: chave canônica (4), \code{CtxTable} (26), filtro de DF (3),
 caracterização do GGUF (5), roundtrip do GGUF (4), carga da gramática (2),
 persistência do léxico (3), persistência pós-treino (5), regressão da Fase 3
 (5), geração de shards (4), paridade de shards (8), features de inferência
-(3) e contadores por ordem (2). Com a biblioteca, são 90 testes. Os testes de regressão cobrem GGUF
+(3), contadores por ordem (2) e contexto na SNN (4). Com a biblioteca, são
+94 testes. Os testes de regressão cobrem GGUF
 roundtrip, paridade de shards, geração de shards, chave canônica, lambdas
 que somam 1, bandas que não colapsam, re-save pós-self-play, contextos
 pendentes do spill, isolamento de prefixos no diretório de spill,
@@ -1700,6 +1761,7 @@ Morfologia canônica no histórico & 11,57\%, dentro do ruído & descartada \\
 Retreino sem \code{MORPH} (v12) & 11,37\%, contra 11,15\% & descartado; v11 permanece \\
 Bigramas gerados no corpus & 0,3\% (v11) e 0,7\% (v12) & causa fora da chave \\
 Cascata sem SNN & 16\% a 20\% de bigramas; v12 com 26,20\% de consulta & opt-in, sem critério de qualidade \\
+Cascata como padrão & 18,1\% a 21,7\%, abaixo do \code{--ctx 1.0} & rejeitada por dominância \\
 \bottomrule
 \caption{Tentativas negativas ou de ganho marginal.}
 \label{tab:negativos}
@@ -1748,10 +1810,13 @@ faixa é o ponto.
   gerados não existem no corpus usa 300 arquivos e 155.392 pares. É o
   corpus de treino, não uma amostra held-out, e o controle de 100,0\%
   verifica o instrumento, não a generalização.
-  \item \textbf{Um prompt na comparação de modos.} As diferenças entre
-  SNN, cascata e duas fases foram medidas com um prompt e três
-  repetições. O tamanho do efeito é grande, mas a estabilidade entre
-  prompts não foi medida.
+  \item \textbf{Três prompts na comparação de modos.} As diferenças entre
+  SNN, cascata, duas fases e \code{--ctx} foram medidas com três prompts e
+  três repetições. O tamanho do efeito é grande, mas intervalos de
+  confiança não foram estimados.
+  \item \textbf{Bigramas favorecem palavras funcionais.} A métrica de
+  aderência ao corpus premeia transições frequentes; ela não mede
+  coerência global, factualidade nem qualidade literária.
   \item \textbf{Qualidade subjetiva.} A avaliação de ``texto bom'' é do
   usuário. O artigo mede densidade, lastro e PPL, não literatura.
 \end{itemize}
@@ -1862,13 +1927,20 @@ AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
   --shards training/spills/v11 --continuar --n 60 --reps 5 --seed 7 \
   "o Brasil e um pais grande"
 
+# SNN condicionada ao contexto (candidato medido, ainda não padrão)
+AMADEUS_DIAG=1 AMADEUS_DIAG_ARQUIVOS=300 \
+AMADEUS_EXTRA_ROOTS=data/morfessor_roots.txt AMADEUS_SUBWORD=1 \
+./target/release/gerar --modelo training/wikipedia_v12.gguf \
+  --shards training/spills/v12 --continuar --n 60 --reps 3 --seed 7 \
+  --ctx 1.0 "o Brasil e um pais grande"
+
 # determinismo
 for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
   --modelo training/wikipedia_v9.gguf --shards training/spills/v9 \
   --continuar --n 40 --reps 2 --seed 7 "o Brasil e um pais grande" \
   2>&1 | md5sum; done
 
-# testes (16 de biblioteca + 74 de integração)
+# testes (16 de biblioteca + 78 de integração)
 cargo test --release
 cargo check --all-targets
 \end{verbatim}
