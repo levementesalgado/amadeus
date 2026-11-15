@@ -757,9 +757,14 @@ lacuna. O que resta é a morfologia amostrada, que pode não coincidir com
 a do corpus, e a própria divergência da sequência gerada em relação aos
 n-gramas vistos. Um teste preliminar trocou a morfologia amostrada pelo
 T2 pela morfologia canônica do lexema e obteve \(11{,}57\%\), dentro do
-ruído. Isolar a morfologia não basta. O próximo experimento com chance
-real de mover o número é retreinar sem \code{MORPH} na chave, ou atacar
-a qualidade da sequência gerada, que é a origem da divergência.
+ruído. O retreino v12 foi além e removeu \code{MORPH} da chave
+(\(0x11\), LEX e PUNCT): a geração acertou \(11{,}37\%\) (\(328\) de
+\(2.886\)), contra \(11{,}15\%\) do v11. Em n-gramas do corpus a taxa
+subiu de \(81{,}3\%\) para \(84{,}8\%\), com \(99{,}3\%\) em ordem
+1, mas a geração real não se moveu. O v12 tem 56 shards e 28.002.830
+contextos. A morfologia também não é o gargalo. A evidência aponta para
+a qualidade da sequência gerada, que é a origem da divergência, e não
+para a composição da chave.
 
 O diagnóstico fica visível: o \code{gerar} conta consultas e acertos e
 imprime a taxa ao final. Sem esse contador, um modelo com memória
@@ -1179,7 +1184,8 @@ v7/v7c & subword versus controle & resultado negativo \\
 v8 & corpus sem IDs Carolina & base da Fase 7 \\
 v9 & DF \(df \ge 3\) & modelo de produção \\
 v10 & receita do v9 com Fase 12 e shards corretos & base da chave incompatível \\
-v11 & \code{AMADEUS\_DIM\_MASK=0x13} & chave reproduzível \\
+v11 & \code{AMADEUS\_DIM\_MASK=0x13} & chave reproduzível, modelo medido \\
+v12 & \code{AMADEUS\_DIM\_MASK=0x11}, sem \code{MORPH} & experimento negativo \\
 \bottomrule
 \end{tabular}
 \endgroup
@@ -1637,6 +1643,8 @@ Morfessor extra sem cobertura & 704 para 695 & ganho pequeno \\
 Chave do CUBO como no treino & geração acerta 0,10\% no v10 & máscara \code{0x13} no v11 \\
 Máscara de chave sozinha & v11 acerta 11,15\%, resto no unigram & manter, lacuna aberta \\
 Unidade de contexto do treino & 10,89\%, sem ganho sobre 11,15\% & descartada; não era o resumo \\
+Morfologia canônica no histórico & 11,57\%, dentro do ruído & descartada \\
+Retreino sem \code{MORPH} (v12) & 11,37\%, contra 11,15\% & descartado; v11 permanece \\
 \bottomrule
 \caption{Tentativas negativas ou de ganho marginal.}
 \label{tab:negativos}
@@ -1676,11 +1684,11 @@ faixa é o ponto.
   divergir da usada no treino.
   \item \textbf{Chave e unidade de contexto.} O v11 usa uma chave que a
   inferência reproduz, com \(11{,}15\%\) de acerto na geração contra
-  \(0{,}10\%\) no v10. Reproduzir também a unidade de contexto do treino,
-  com o resumo da oração, rendeu \(10{,}89\%\), sem ganho. A diferença
-  para os \(81{,}3\%\) medidos em n-gramas do corpus é atribuída à
-  morfologia amostrada e à divergência da sequência gerada. Generalização
-  de contexto continua em aberto.
+  \(0{,}10\%\) no v10. Reproduzir a unidade de contexto do treino rendeu
+  \(10{,}89\%\), e remover \code{MORPH} no v12 rendeu \(11{,}37\%\),
+  ambos sem ganho material. A diferença para os \(81{,}3\%\) medidos em
+  n-gramas do corpus é atribuída à divergência da sequência gerada.
+  Generalização de contexto continua em aberto.
   \item \textbf{Qualidade subjetiva.} A avaliação de ``texto bom'' é do
   usuário. O artigo mede densidade, lastro e PPL, não literatura.
 \end{itemize}

@@ -22,6 +22,7 @@ Dois artefatos representam o estado atual:
 | `training/wikipedia_v9.gguf` + `training/spills/v9` (68 shards) | 1,2 GB + 736 MB | `train_wikipedia` com corpus limpo e `AMADEUS_MIN_DF=3` | modelo de produção da Fase 7 |
 | `training/wikipedia_v10.gguf` + `training/spills/v10` (68 shards) | 1,2 GB + 758 MB | mesma receita do v9 com Fase 12 e spill por prefixo | base da descoberta de chave |
 | `training/wikipedia_v11.gguf` + `training/spills/v11` (58 shards) | 1,2 GB + 662 MB | `AMADEUS_DIM_MASK=0x13` | chave reproduzível na inferência |
+| `training/wikipedia_v12.gguf` + `training/spills/v12` (56 shards) | 1,2 GB + 642 MB | `AMADEUS_DIM_MASK=0x11` | experimento sem `MORPH`; sem ganho na geração |
 
 ## 2. Camadas
 
@@ -187,9 +188,10 @@ unigram. Mitigações:
   e ausência de memória produzem o mesmo texto.
 - V11 medido: n-gramas do corpus 81,3% (n=1 97,4%, n=2 83,7%, n=3 61,5%;
   em amostra) e geração real **11,15%**. Reproduzir a unidade de contexto
-  do treino (`[resumo, tokens da oração]`) deu **10,89%**, sem ganho:
-  o resumo não explica a lacuna. Restam a morfologia amostrada e a
-  divergência da sequência gerada.
+  do treino (`[resumo, tokens da oração]`) deu **10,89%**, sem ganho.
+- V12 (`0x11`, sem `MORPH`): n-gramas 84,8% (n=1 99,3%, n=2 87,9%,
+  n=3 65,9%) e geração **11,37%**. A morfologia não explica a lacuna.
+  Resta a divergência da sequência gerada. Ver `docs/EXPERIMENTO_V12.md`.
 
 ### 5.2 `HyperCube`
 
@@ -345,6 +347,8 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 - **v11**: 58 shards, 29.003.769 contextos; `dim_mask=0x13`; geração acerta
   11,15%. Menos shards porque a máscara funde contextos que diferiam em
   dimensões descartadas.
+- **v12**: 56 shards, 28.002.830 contextos; `dim_mask=0x11` (sem `MORPH`);
+  geração acerta 11,37%. Experimento concluído, sem ganho material.
 - **Prefixos**: só `clause` grava `NNNNN.cuboshard`; sentence,
   paragraph e text gravam `sentence_NNNNN.cuboshard` etc. Assim dois
   níveis não truncam o mmap um do outro (SIGBUS). `open_dir` ignora os
