@@ -25,7 +25,8 @@
 //! - `--explore E`   taxa de exploração (0 = desligada, para avaliação)
 //! - `--sem-snn`     usa só a cascata, sem a SNN
 //! - `--comparar`    imprime cascata e SNN lado a lado
-//! - `--dois-fases`  geração em duas fases (classe→máscara→lex, Fase 2)
+//! - `--dois-fases`  geração em duas fases (classe→máscara→lex, Fase 2);
+//!                   exige `--sem-snn`, senão é ignorado com aviso
 //! - `--verboso`     imprime os ids/morph por token
 
 use amadeus::amadeus_m::compiler::guess_class;
@@ -60,6 +61,8 @@ struct Cfg {
     top_p: f32,
     /// Peso do contexto no modo SNN (`--ctx`). 0 = coesão pura.
     ctx: f64,
+    /// Usa o cubo fatorado como contexto no modo SNN (`--snn-fatorado`).
+    snn_fatorado: bool,
     prompt: String,
 }
 
@@ -84,10 +87,12 @@ fn uso() -> ! {
          \n\
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
          \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
-         \x20      --continuar  --top-p P  --ctx W  --verboso\n\
+         \x20      --continuar  --top-p P  --ctx W  --snn-fatorado  --verboso\n\
          \n\
          --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
-         \x20        dentro do suporte coeso. 0 = coesão pura (padrão)."
+         \x20        dentro do suporte coeso. 0 = coesão pura (padrão).\n\
+         --snn-fatorado: usa o cubo fatorado como contexto no modo SNN\n\
+         \x20        (peso 1), em vez do CUBO clause do --ctx."
     );
     std::process::exit(2);
 }
@@ -108,6 +113,7 @@ fn parse_args() -> Cfg {
         continuar: false,
         top_p: 0.0,
         ctx: 0.0,
+        snn_fatorado: false,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -132,6 +138,7 @@ fn parse_args() -> Cfg {
             "--dois-fases" => cfg.dois_fases = true,
             "--continuar" => cfg.continuar = true,
             "--top-p" => cfg.top_p = val("--top-p").parse().unwrap_or(0.0),
+            "--snn-fatorado" => cfg.snn_fatorado = true,
             "--ctx" => {
                 cfg.ctx = val("--ctx").parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0)
             }
@@ -220,9 +227,11 @@ impl Lexico {
 
     /// Texto → tokens. OOV vira `<unk>` com classe estimada; a lista de
     /// desconhecidas serve só para relatório.
-    fn compilar(&self, texto: &str) -> (Vec<Token7>, Vec<String>) {
+    fn compilar(&self, texto: &str) -> (Vec<Token7>, Vec<String>, Vec<(String, String)>) {
         let mut tokens = Vec::new();
         let mut desconhecidas = Vec::new();
+        // (palavra original, prefixo usado) dos resgates prefixais.
+        let mut resgatadas: Vec<(String, String)> = Vec::new();
         // `'` é separador também no prompt (Fase 1), como no `Compiler`.
         for bruta in texto.split(|c: char| c.is_whitespace() || ",.!?;:'".contains(c)) {
             let palavra = bruta.trim();
@@ -260,21 +269,22 @@ impl Lexico {
                     }
                     // Fallback prefixal (Fase 5, item 2, mecânico): OOV cujo
                     // prefixo mais longo conhecido (≥3 chars) existe no
-                    // léxico vira o token da raiz em vez de `<unk>`. Sem
-                    // inventário pelas 521 raízes, o prefixo acerta
-                    // composição ("antinatural"→"natural") e derivação
-                    // prefixal. Completo (palavra→k tokens) é arquitetural.
-                    let mut resgatado: Option<(u32, u16)> = None;
+                    // léxico vira o token da raiz em vez de `<unk>`. É um
+                    // paliativo: o prefixo pode não ser a raiz morfológica
+                    // (o resgate é reportado ao chamador). Completo
+                    // (palavra→k tokens) é arquitetural.
+                    let mut resgatado: Option<(u32, u16, String)> = None;
                     let chars: Vec<char> = baixa.chars().collect();
                     for end in (3..chars.len()).rev() {
                         let pref: String = chars[..end].iter().collect();
                         if let Some(&id) = self.forma_para_id.get(&pref) {
                             let morph = self.forma_para_morph.get(&pref).copied().unwrap_or(0);
-                            resgatado = Some((id, morph));
+                            resgatado = Some((id, morph, pref));
                             break;
                         }
                     }
-                    if let Some((id, morph)) = resgatado {
+                    if let Some((id, morph, pref)) = resgatado {
+                        resgatadas.push((baixa.clone(), pref));
                         tokens.push(Token7::new(id, morph));
                     } else {
                         desconhecidas.push(palavra.to_string());
@@ -285,10 +295,10 @@ impl Lexico {
                 }
             }
         }
-        (tokens, desconhecidas)
+        (tokens, desconhecidas, resgatadas)
     }
 
-    fn decompilar(g: &TripleGrammar, tokens: &[Token7]) -> String {
+fn decompilar(g: &TripleGrammar, tokens: &[Token7]) -> String {
         let mut palavras: Vec<String> = Vec::new();
         // Fim de sentença interno (lex 0) vira ponto e a próxima palavra
         // começa outra frase (Fase 7: `--continuar` encadeia sentenças;
@@ -314,6 +324,10 @@ impl Lexico {
                     .map(String::as_str)
                     .unwrap_or("?")
             };
+            // Fase 7: markup residual (`{`, `}`, `|`, `=`) não é texto.
+            if e_markup_residual(forma) {
+                continue;
+            }
             // Continuação de sublema gruda na palavra anterior (Fase 5,
             // item 2). Fase 7: só cola se a concatenação existir como
             // forma no GGUF (`form_to_id`); senão separa — evita
@@ -358,6 +372,17 @@ impl Lexico {
     }
 }
 
+/// Formas que são só markup residual de wikitexto (`{`, `}`, `|`, `=`,
+/// `[`, `]`, `<`, `>`): não devem aparecer no texto gerado. Só descarta o
+/// token inteiro quando **todos** os caracteres são markup; pontuação
+/// normal e palavras com markup no meio continuam.
+fn e_markup_residual(forma: &str) -> bool {
+    !forma.is_empty()
+        && forma
+            .chars()
+            .all(|c| matches!(c, '{' | '}' | '|' | '=' | '[' | ']' | '<' | '>'))
+}
+
 /// Diagnóstico de bigramas (`AMADEUS_DIAG=1`).
 ///
 /// Responde a uma pergunta diferente da taxa de acerto: os bigramas de
@@ -395,7 +420,7 @@ fn diagnostico_bigramas(g: &TripleGrammar, lexico: &Lexico, seqs: &[Vec<Token7>]
                 // Mesmo tokenizador da geração (inclui fallback de
                 // subpalavra), senão palavras partidas em `classific` +
                 // `ação` no treino nunca casariam com a forma inteira.
-                let (tokens, _) = lexico.compilar(linha);
+                let (tokens, _, _) = lexico.compilar(linha);
                 let ids: Vec<u32> = tokens.iter().map(|t| t.lex).collect();
                 for par in ids.windows(2) {
                     pares.insert((par[0], par[1]));
@@ -519,6 +544,7 @@ fn main() {
     }
     g.hier.clause.top_p = cfg.top_p;
     g.snn_ctx_weight = cfg.ctx;
+    g.snn_factored = cfg.snn_fatorado;
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
 
@@ -539,12 +565,25 @@ fn main() {
     );
 
     let lexico = Lexico::do_modelo(&g);
-    let (seed, desconhecidas) = lexico.compilar(&cfg.prompt);
+    let (seed, desconhecidas, resgatadas) = lexico.compilar(&cfg.prompt);
     if !desconhecidas.is_empty() {
         eprintln!(
             "  aviso: {} palavra(s) fora do léxico: {}",
             desconhecidas.len(),
             desconhecidas.join(", ")
+        );
+    }
+    if !resgatadas.is_empty() {
+        let lista: Vec<String> = resgatadas
+            .iter()
+            .take(8)
+            .map(|(w, p)| format!("{w}→{p}"))
+            .collect();
+        eprintln!(
+            "  aviso: {} palavra(s) resgatadas por prefixo (raiz aproximada): {}{}",
+            resgatadas.len(),
+            lista.join(", "),
+            if resgatadas.len() > 8 { "…" } else { "" }
         );
     }
     if seed.is_empty() {
@@ -581,6 +620,10 @@ fn main() {
     );
 
     let usar_snn = !cfg.sem_snn && g.snn.is_some();
+    // `--dois-fases` só é alcançado sem SNN; avisar em vez de ignorar calado.
+    if cfg.dois_fases && usar_snn {
+        eprintln!("  aviso: --dois-fases é ignorado com a SNN ativa; use --sem-snn junto");
+    }
     let modo = if usar_snn {
         Modo::Snn
     } else if cfg.dois_fases {
@@ -719,6 +762,25 @@ fn main() {
             .collect();
         if !por_ordem.is_empty() {
             println!("▸ por ordem: {}", por_ordem.join(" | "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes_markup {
+    use super::e_markup_residual;
+
+    #[test]
+    fn markup_puro_e_descartado() {
+        for f in ["{", "}", "|", "=", "{|}", "[]", "<>"] {
+            assert!(e_markup_residual(f), "{f} deveria ser markup");
+        }
+    }
+
+    #[test]
+    fn texto_e_pontuacao_passam() {
+        for f in ["casa", "<unk>", ".", ",", "a=b", "«", "»", "0"] {
+            assert!(!e_markup_residual(f), "{f} não deveria ser markup");
         }
     }
 }
