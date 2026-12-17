@@ -83,6 +83,10 @@ pub struct TripleGrammar {
     /// contexto dentro do suporte coeso). Ver `sample_cohesive_ctx`.
     /// `gerar --ctx W` define; `AMADEUS_SNN_CTX` é a forma equivalente.
     pub snn_ctx_weight: f64,
+    /// Usa o cubo fatorado como distribuição de contexto no modo SNN
+    /// (`--snn-fatorado` / `AMADEUS_SNN_FATORADO=1`). Sem fatorado treinado,
+    /// cai no comportamento de `--ctx`.
+    pub snn_factored: bool,
 }
 
 impl TripleGrammar {
@@ -130,6 +134,7 @@ impl TripleGrammar {
             snn_passos: 0,
             snn_mantidos: 0,
             snn_ctx_weight: 0.0,
+            snn_factored: std::env::var("AMADEUS_SNN_FATORADO").is_ok_and(|v| v == "1"),
         }
     }
 
@@ -748,7 +753,7 @@ impl TripleGrammar {
         let predicted_class = self.lex_to_class.get(&cubo_lex).copied().unwrap_or(0);
 
         // 2. GRAPH: buscar similar semântico dentro da classe predita
-        if let Some(&context_graph) = history.last().and_then(|t| self.graph.get(&t.lex)) {
+        if let Some(&_context_graph) = history.last().and_then(|t| self.graph.get(&t.lex)) {
             if let Some(&target_graph) = self.graph.get(&cubo_lex) {
                 // Mistura: 60% GRAPH similar, 40% CUBO original
                 let graph_lex = self.sample_semantic(target_graph, predicted_class, 32, temp);
@@ -889,7 +894,7 @@ impl TripleGrammar {
             self.update_topic(g);
         }
 
-        for sent_i in 0..n_sentences {
+        for _sent_i in 0..n_sentences {
             // Gerar frase usando tópico atual como contexto
             let phrase = self.generate_phrase(self.topic_graph, 15);
 
@@ -916,7 +921,7 @@ impl TripleGrammar {
             self.update_topic(g);
         }
 
-        for sent_i in 0..n_sentences {
+        for _sent_i in 0..n_sentences {
             // 1. Decidir papel retórico
             let role = planner.next_role();
 
@@ -1401,6 +1406,33 @@ impl TripleGrammar {
         out
     }
 
+    /// Distribuição de contexto do modo SNN e o peso a usar no produto de
+    /// especialistas. Com `--snn-fatorado`, usa o cubo fatorado (peso 1) se
+    /// ele existir; senão cai no CUBO `clause` com o peso de `--ctx`.
+    fn snn_context_dist(
+        &mut self,
+        history: &[Token7],
+        clause_depths: &[u8],
+        ctx_weight: f64,
+    ) -> Option<(HashMap<u32, f32>, f64)> {
+        if self.snn_factored {
+            if let Some(f) = self.factored.as_mut() {
+                return Some((f.lex_dist(history, clause_depths), 1.0));
+            }
+        }
+        if ctx_weight > 0.0 {
+            let dist = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
+                self.hier.clause.lex_dist(
+                    history, clause_depths, Some(&self.graph), self.graph_alpha,
+                )
+            } else {
+                self.hier.clause.lex_dist(history, clause_depths, None, 0.0)
+            };
+            return Some((dist, ctx_weight));
+        }
+        None
+    }
+
     /// Geração usando SNN + coesão semântica
     pub fn generate_with_snn(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
         if self.snn.is_none() {
@@ -1448,17 +1480,12 @@ impl TripleGrammar {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0.0)
             };
-            let cohesive_lex = if ctx_weight > 0.0 {
-                let p_ctx = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
-                    self.hier.clause.lex_dist(
-                        &syn_history, &clause_depths, Some(&self.graph), self.graph_alpha,
-                    )
-                } else {
-                    self.hier.clause.lex_dist(&syn_history, &clause_depths, None, 0.0)
-                };
+            let cohesive_lex = if let Some((p_ctx, w)) =
+                self.snn_context_dist(&syn_history, &clause_depths, ctx_weight)
+            {
                 self.sample_cohesive_ctx(
                     refined.morph, refined.syn_func, refined.style,
-                    snn_class, temp, &p_ctx, ctx_weight,
+                    snn_class, temp, &p_ctx, w,
                 )
             } else {
                 self.sample_cohesive(
@@ -1948,7 +1975,7 @@ impl TripleGrammar {
         let forms_all: String = all_entries.iter()
             .map(|(f, id, morph)| format!("{}\t{}\t{}", f.replace(['\t', '\n'], " "), id, morph))
             .collect::<Vec<_>>().join("\n");
-        for (form, &(id, morph, cls, sty)) in compiler_lexicon {
+        for (_form, &(id, morph, cls, sty)) in compiler_lexicon {
             lex_data.extend_from_slice(&id.to_le_bytes());
             lex_data.extend_from_slice(&morph.to_le_bytes());
             lex_data.extend_from_slice(&(cls as u32).to_le_bytes());
@@ -2018,19 +2045,19 @@ impl TripleGrammar {
         }
 
         // SNN weights (se disponível)
-        let has_snn = self.snn.is_some();
+        let _has_snn = self.snn.is_some();
         if let Some(ref snn) = self.snn {
             // snn.synapses_ih: flat [n_input * n_hidden]
             let ih_flat = snn.flat_ih();
-            let n_input = snn.input_neurons.len();
-            let n_hidden = snn.hidden_neurons.len();
+            let _n_input = snn.input_neurons.len();
+            let _n_hidden = snn.hidden_neurons.len();
             let mut ih_data = Vec::with_capacity(ih_flat.len() * 4);
             for v in &ih_flat { ih_data.extend_from_slice(&v.to_le_bytes()); }
             sections.push(("snn.synapses_ih", ih_data));
 
             // snn.synapses_ho: flat [n_hidden * n_output]
             let ho_flat = snn.flat_ho();
-            let n_out = snn.output_neurons.len();
+            let _n_out = snn.output_neurons.len();
             let mut ho_data = Vec::with_capacity(ho_flat.len() * 4);
             for v in &ho_flat { ho_data.extend_from_slice(&v.to_le_bytes()); }
             sections.push(("snn.synapses_ho", ho_data));
@@ -2047,7 +2074,7 @@ impl TripleGrammar {
         // comprimento % 4 != 0 desalinhava todos os tensores seguintes e
         // from_raw_parts abortava no load (UB). O pad é 0..3 bytes zeros.
         let mut data_off: u64 = 0;
-        let mut paddings: Vec<u64> = Vec::with_capacity(sections.len());
+        let _paddings: Vec<u64> = Vec::with_capacity(sections.len());
         let mut tensor_infos = Vec::new();
         let n_lex = compiler_lexicon.len() as u64;
         let n_roots = compiler_roots.iter().filter(|r| !r.is_empty()).count() as u64;
@@ -2457,7 +2484,7 @@ impl TripleGrammar {
     fn serialize_t2_flat(map: &HashMap<(u16, u16, u8), HashMap<(u16, u16), f32>>, totals: &HashMap<(u16, u16, u8), f32>) -> Vec<u8> {
         let mut buf = Vec::new();
         for (&(m1, s1, c), nexts) in map {
-            let total = totals.get(&(m1, s1, c)).copied().unwrap_or(0.0);
+            let _total = totals.get(&(m1, s1, c)).copied().unwrap_or(0.0);
             for (&(m2, s2), &v) in nexts {
                 buf.extend_from_slice(&(m1 as u32).to_le_bytes());
                 buf.extend_from_slice(&(s1 as u32).to_le_bytes());
@@ -2473,7 +2500,7 @@ impl TripleGrammar {
     fn serialize_t2_class_flat(map: &HashMap<u8, HashMap<(u16, u16), f32>>, totals: &HashMap<u8, f32>) -> Vec<u8> {
         let mut buf = Vec::new();
         for (&c, nexts) in map {
-            let total = totals.get(&c).copied().unwrap_or(0.0);
+            let _total = totals.get(&c).copied().unwrap_or(0.0);
             for (&(m2, s2), &v) in nexts {
                 buf.extend_from_slice(&(c as u32).to_le_bytes());
                 buf.extend_from_slice(&(m2 as u32).to_le_bytes());
@@ -2487,7 +2514,7 @@ impl TripleGrammar {
     fn serialize_t3_flat(map: &HashMap<(u16, u8, u16), HashMap<u32, f32>>, totals: &HashMap<(u16, u8, u16), f32>) -> Vec<u8> {
         let mut buf = Vec::new();
         for (&(m, sf, st), nexts) in map {
-            let total = totals.get(&(m, sf, st)).copied().unwrap_or(0.0);
+            let _total = totals.get(&(m, sf, st)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
                 buf.extend_from_slice(&(m as u32).to_le_bytes());
                 buf.extend_from_slice(&(sf as u32).to_le_bytes());
@@ -2502,7 +2529,7 @@ impl TripleGrammar {
     fn serialize_t3_css_flat(map: &HashMap<(u8, u8, u16), HashMap<u32, f32>>, totals: &HashMap<(u8, u8, u16), f32>) -> Vec<u8> {
         let mut buf = Vec::new();
         for (&(c, sf, st), nexts) in map {
-            let total = totals.get(&(c, sf, st)).copied().unwrap_or(0.0);
+            let _total = totals.get(&(c, sf, st)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
                 buf.extend_from_slice(&(c as u32).to_le_bytes());
                 buf.extend_from_slice(&(sf as u32).to_le_bytes());
@@ -2517,7 +2544,7 @@ impl TripleGrammar {
     fn serialize_t3_cs_flat(map: &HashMap<(u8, u8), HashMap<u32, f32>>, totals: &HashMap<(u8, u8), f32>) -> Vec<u8> {
         let mut buf = Vec::new();
         for (&(c, sf), nexts) in map {
-            let total = totals.get(&(c, sf)).copied().unwrap_or(0.0);
+            let _total = totals.get(&(c, sf)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
                 buf.extend_from_slice(&(c as u32).to_le_bytes());
                 buf.extend_from_slice(&(sf as u32).to_le_bytes());
@@ -2531,7 +2558,7 @@ impl TripleGrammar {
     fn serialize_t3_cst_flat(map: &HashMap<(u8, u16), HashMap<u32, f32>>, totals: &HashMap<(u8, u16), f32>) -> Vec<u8> {
         let mut buf = Vec::new();
         for (&(c, st), nexts) in map {
-            let total = totals.get(&(c, st)).copied().unwrap_or(0.0);
+            let _total = totals.get(&(c, st)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
                 buf.extend_from_slice(&(c as u32).to_le_bytes());
                 buf.extend_from_slice(&(st as u32).to_le_bytes());
@@ -2545,7 +2572,7 @@ impl TripleGrammar {
     fn serialize_t3_class_flat(map: &HashMap<u8, HashMap<u32, f32>>, totals: &HashMap<u8, f32>) -> Vec<u8> {
         let mut buf = Vec::new();
         for (&c, nexts) in map {
-            let total = totals.get(&c).copied().unwrap_or(0.0);
+            let _total = totals.get(&c).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
                 buf.extend_from_slice(&(c as u32).to_le_bytes());
                 buf.extend_from_slice(&id.to_le_bytes());
@@ -2803,5 +2830,35 @@ mod reproducibilidade_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod snn_fatorado_tests {
+    use super::*;
+
+    #[test]
+    fn sem_ctx_e_sem_fatorado_devolve_none() {
+        let mut g = TripleGrammar::new(3);
+        assert!(g.snn_context_dist(&[], &[], 0.0).is_none());
+    }
+
+    #[test]
+    fn fatorado_tem_prioridade_e_peso_1() {
+        let mut g = TripleGrammar::new(3);
+        let toks: Vec<Token7> = (0..60)
+            .map(|i| Token7::new((i % 5 + 1) as u32, 0))
+            .collect();
+        let depths = vec![0u8; toks.len()];
+        let mut f = crate::amadeus_m::factored::FactoredCube::new();
+        f.train(&toks, &depths);
+        g.factored = Some(f);
+        g.snn_factored = true;
+
+        let (dist, w) = g
+            .snn_context_dist(&toks[..40], &depths[..40], 0.5)
+            .expect("com fatorado deve haver distribuição");
+        assert_eq!(w, 1.0, "fatorado usa peso 1");
+        assert!(!dist.is_empty(), "distribuição fatorada não pode ser vazia");
     }
 }
