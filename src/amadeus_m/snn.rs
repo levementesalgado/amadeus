@@ -616,10 +616,10 @@ impl MorphEncoding {
 
 pub fn build_snn_from_grammar(
     lexicon_exact: &HashMap<(u16, u8, u16), HashMap<u32, f32>>,
-    lexicon_css: &HashMap<(u8, u8, u16), HashMap<u32, f32>>,
-    lexicon_cs: &HashMap<(u8, u8), HashMap<u32, f32>>,
-    lexicon_cst: &HashMap<(u8, u16), HashMap<u32, f32>>,
-    lexicon_class: &HashMap<u8, HashMap<u32, f32>>,
+    _lexicon_css: &HashMap<(u8, u8, u16), HashMap<u32, f32>>,
+    _lexicon_cs: &HashMap<(u8, u8), HashMap<u32, f32>>,
+    _lexicon_cst: &HashMap<(u8, u16), HashMap<u32, f32>>,
+    _lexicon_class: &HashMap<u8, HashMap<u32, f32>>,
     tau: f32,
     threshold: f32,
     refrac: u32,
@@ -826,7 +826,7 @@ pub fn snn_sample_lex(
     syn_func: u8,
     style: u16,
     candidate: u32,
-    temperature: f32,
+    _temperature: f32,
     exploration_rate: f32,
     rng: &mut fastrand::Rng,
 ) -> u32 {
@@ -855,7 +855,7 @@ pub fn snn_sample_lex_recurrent(
     syn_func: u8,
     style: u16,
     candidate: u32,
-    temperature: f32,
+    _temperature: f32,
     exploration_rate: f32,
     rng: &mut fastrand::Rng,
 ) -> u32 {

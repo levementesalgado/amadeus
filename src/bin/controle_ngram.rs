@@ -191,7 +191,7 @@ fn main() {
 
     let mut vocab: HashMap<String, u32> = HashMap::new();
     let mut inv: Vec<String> = Vec::new();
-    let mut toks = |t: &str, v: &mut HashMap<String, u32>, inv: &mut Vec<String>| -> Vec<u32> {
+    let toks = |t: &str, v: &mut HashMap<String, u32>, inv: &mut Vec<String>| -> Vec<u32> {
         let s = t.split_whitespace().map(|w| {
             let w = w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
             if w.is_empty() { return 0u32; }
@@ -230,7 +230,7 @@ fn main() {
             for n in (1..m.lambda.len()).rev() {
                 if ctx.len() < n { continue; }
                 if let Some(cnts) = m.tabela[n - 1].get(&ctx[ctx.len() - n..]) {
-                    for (&c, &cnt) in cnts {
+                    for (&c, &_cnt) in cnts {
                         let p = m.p(&ctx, c);
                         if p > bp { bp = p; melhor = c; algum = true; }
                     }

@@ -40,7 +40,7 @@ fn main() {
     // Reproduz pack8d, mas cada campo isolado.
     let lex_de = |p: &str| -> u128 { let h = crc32(p); (h ^ (h >> 16)) as u128 & 0xFFFF };
     let morph_de = |p: &str| -> u128 { if p.ends_with("ção")||p.ends_with("ões") {0} else if p.ends_with("mente") {4} else {0} };
-    let syn_de = |p: &str| -> u128 { 0 }; // sem info de posicao no texto solto
+    let syn_de = |_p: &str| -> u128 { 0 }; // sem info de posicao no texto solto
     let punct_de = |p: &str| -> u128 { if p.chars().all(|c| c.is_ascii_punctuation()) && !p.is_empty() {1} else {0} };
     let style_de = |p: &str| -> u128 { let h = crc32(p); ((h as u64).wrapping_mul(0x9E3779B9) & 0x3F) as u128 };
     let graph_de = |p: &str| -> u128 { let h = crc32(p); (h & 0xFFFF) as u128 };

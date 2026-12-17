@@ -121,7 +121,7 @@ fn fatorado_nao_piora_sobre_chave_unica_no_sintetico() {
         factored.train(toks, &depths);
     }
     // Compara a probabilidade média do token correto em contexto de ordem 4.
-    let mut ll_cube = 0f64;
+    let _ll_cube = 0f64;
     let mut ll_fact = 0f64;
     let mut n = 0usize;
     for toks in &frases {
