@@ -112,9 +112,11 @@ flowchart TD
 `affect`, `intent`, `habit`, `recall`, `synthesis`, `sediment`, `model`,
 `teacher`, `pedagogy`, `consciousness`, `agnes`, `underworld`, `multicode`,
 `collatz`, `constitution`, `friction`, `pcfg`, `hmm`, `rhetoric`,
-`self_play`. **Não participam da PPL do CUBO** (README §10). `pcfg` é usado
-para gerar o corpus sintético do `underworld.gguf`; `self_play` alimenta a
-Fase 11 do treino; a Fase 12 re-salva o artefato com o estado final.
+`self_play`, `hako`. **Não participam da PPL do CUBO** (README §10). `pcfg`
+é usado para gerar o corpus sintético do `underworld.gguf`; `self_play`
+alimenta a Fase 11 do treino; a Fase 12 re-salva o artefato com o estado
+final. `hako` emite a DSL Hako (que transpila para Rust) a partir do IR de
+kernels; a saída é validada pelo compilador Hako.
 
 ## 4. Corpus e compilação
 
@@ -299,6 +301,11 @@ flowchart TD
   contexto entra no produto de especialistas; `W = 1,0` é o melhor valor
   medido (38,2% a 45,6% de bigramas), mas o padrão continua `W = 0` até
   haver avaliação subjetiva.
+- **`--snn-fatorado`** (`AMADEUS_SNN_FATORADO=1`): no modo SNN usa o cubo
+  fatorado como contexto do produto de especialistas (peso 1). Medido no
+  v11 (1 prompt × 2 repetições): ordem 2 de 6,8% para **50,6%** e cauda
+  rara de ~20 para 0–1 por sequência. Positivo no critério objetivo, mas
+  ainda não é padrão (avaliação subjetiva pendente).
 - **cascata (`--sem-snn`)** = `hier.generate`; é o único modo em que o
   lexema vem do CUBO. Sobe para **16% a 20%** de bigramas do corpus; no
   v12 o acerto de contexto chega a 26,2% (contra 3,8% do v11).
@@ -403,19 +410,21 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | `AMADEUS_DIAG_CORPUS` | `training/wikipedia_resampled` | corpus do diagnóstico de bigramas |
 | `AMADEUS_DIAG_ARQUIVOS` | 300 | arquivos lidos pelo diagnóstico de bigramas |
 | `AMADEUS_SNN_CTX` | 0 | peso do contexto no modo SNN (0 a 1); equivalente a `gerar --ctx W` |
+| `AMADEUS_SNN_FATORADO` | desligado | usa o cubo fatorado como contexto no modo SNN; equivalente a `gerar --snn-fatorado` |
+| `AMADEUS_FILTRO_RUIDO` | desligado | descarta sentenças dominadas por números/código/markup no treino (`corpus.rs`) |
 
 ## 10. Lacunas e dívida técnica
 
 | Lacuna | Impacto | Onde |
 |---|---|---|
 | Produção anterior à Fase 12 | v9 e anteriores não contêm o self-play final | rodar treino com a Fase 12 |
-| Números/códigos na geração | `q\d+`, ISBN, horas poluem a saída | corpus / amostragem |
-| Markup residual | `{`, `}`, `|`, `=` ocasionais | corpus |
+| Números/códigos na geração | `q\d+`, ISBN, horas poluem a saída; filtro de corpus opt-in medido e **negativo** (IV 576→609), default desligado | corpus / amostragem |
+| Markup residual | descartado na descompilação (`gerar`); ainda existe no corpus | `gerar.rs` / corpus |
 | Subword não é default | PPL por palavra reconstruída pior (2567 vs 1433) | `compiler.rs` |
-| Fatorado sem SNN degenera | geração opt-in não é utilizável | `triple_grammar.rs` |
+| Fatorado sem SNN degenera | `--dois-fases` puro não é utilizável; `--snn-fatorado` é o caminho combinado (preliminar) | `triple_grammar.rs` |
 | `underworld/` é seed | 40 palavras + colisão de ids 1–5 | `underworld/` |
-| Prompt OOV vira prefixo | `música` → `mús`, `brasileira` → `brasil` | `gerar.rs` |
-| SNN descarta a previsão do CUBO | o modo padrão não deixa o contexto escolher o lexema | `triple_grammar.rs`, `docs/EXPERIMENTO_CASOS.md` |
+| Prompt OOV vira prefixo | `música` → `mús`, `brasileira` → `brasil`; agora o resgate é avisado no stderr | `gerar.rs` |
+| SNN descarta a previsão do CUBO | no modo padrão o contexto não escolhe o lexema; `--ctx W` e `--snn-fatorado` contornam (opt-in) | `triple_grammar.rs`, `docs/EXPERIMENTO_CASOS.md` |
 | Sem critério de qualidade da saída | a taxa de consulta ao CUBO não acompanha o texto | `docs/EXPERIMENTO_CASOS.md` §Veredito |
 | `--ctx 1.0` é candidato, não padrão | melhor aderência ao corpus, mas falta avaliação subjetiva | `docs/EXPERIMENTO_SNN_CTX.md` |
 

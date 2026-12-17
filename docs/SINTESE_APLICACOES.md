@@ -42,7 +42,7 @@ branch `transformer-orfao` (Fase 3); `quant/` e `tensor/` ficaram na
 | `SNN` (7 POS, STDP) + `generate_with_snn` | entra no 3º passo, repondera T3; **fora da PPL** (pré-SNN). Persistida no GGUF, usada por `gerar` se salva | `snn.rs`, `triple_grammar.rs:1259` |
 | `TripleGrammar` (`lex_forms` + `form_to_id` + `lexicon.all`, lambdas por faixa) | grafo, T2/T3, save/load GGUF v5, lambdas por faixa (f/med/rara) | `triple_grammar.rs` |
 | `GGUF` / `quant` / `tensor` | `amadeus.lexicon.*`, `cubo.*.blob`, `factored.*.blob`, `snn.*`; ops tensoriais compartilhadas | `quant/`, `tensor/` |
-| `hako` | compilador Hako (futuro; compilação de kernels Amadeus para Hako) | `hako/mod.rs` |
+| `hako` | emite Hako (DSL que transpila para Rust) a partir do IR de kernels Amadeus; validado pelo compilador Hako | `hako/mod.rs` |
 
 Aplicações diretas (validadas hoje): `gerar` (texto→texto com seed/temp),
 `mede_fase0` (PPL por artigo + KN + fatorado + por faixa), `train_wikipedia`
@@ -104,7 +104,8 @@ agora (pendência: mover para outra branch, como o transformer).
 
 ## 4. Onde estamos na pauta
 
-Fase 4: A (bandas em produção) ✅ + E (re-treino pós-limpeza) ✅; B/C com
-pesquisa feita (`PESQUISA_MORFOLOGIA_KN.md`), implementação pendente;
-D (narrativa) sem corpus no disco. Próximos mecânicos, em ordem:
-integração Morfessor (inventário extra) → KN por continuação por visão.
+Fase 4: A (bandas em produção) ✅ + E (re-treino pós-limpeza) ✅; C
+(Morfessor) ✅ com 1.074 raízes integradas e medida marginal
+(`MORFESSOR.md`); D (narrativa) ✅ via Carolina `pub`; B (KN completo por
+visão) ✅ medido e **negativo** (`KN_MOD.md`). Próximos mecânicos, em
+ordem: fallback BPE como default → avaliação subjetiva do `--ctx 1.0`.

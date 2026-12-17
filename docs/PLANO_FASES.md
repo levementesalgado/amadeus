@@ -12,8 +12,11 @@ coladas, e ninguém estar medindo qualidade em dados não vistos.
 **Consequência (pergunta 6 da lousa):** parar de mexer em `CtxTable`/`shard`
 (já resolveu 3,6 GB → 1,0 GB) e ir para o gerador.
 
-**Status: FASE 4 CONCLUÍDA + FASE 5 EM ANDAMENTO (2026-11-07).** Todas as
-mecânicas aplicadas e anotadas; otimizações maiores na fila da Fase 5.
+**Status (atualizado em 2026-12-17): Fases 0–3 e 6 concluídas; Fase 4
+concluída (B medido como negativo); Fase 5 fechada no mecânico;
+Fase 7 em andamento (qualidade da geração). Os experimentos v11, v12,
+casos, SNN condicionada ao contexto e KN completo estão concluídos e
+documentados em `docs/`.**
 NÃO PARAR ATÉ TERMINAR.
 Se não houver progresso verificável, parar e reportar o estado (AGENTS.md).
 Resultados da Fase 0 em `docs/FASE0_MEDICOES.md`; Fase 1 em `docs/FASE1_RESULTADOS.md`.
@@ -139,7 +142,7 @@ trava regressão para a Fase 2 não regredir. Ordem: (1) auditar README,
 (3) localizar o transformer órfão e mover para branch sem apagar histórico;
 (4) teste de regressão automatizado (PPL, soma lambdas, prompt dourado).
 
-## Fase 4: pesquisa + aplicação (rigor total) — EM ANDAMENTO (2026-11-07)
+## Fase 4: pesquisa + aplicação (rigor total) — CONCLUÍDA (2026-12-17)
 
 - [x] A) Bandas em produção: split por artigo dentro do `train_wikipedia`
   (mesmo hash FNV-1a seed 42 do `mede`), estima `lambdas_by_band` sobre o
@@ -147,10 +150,13 @@ trava regressão para a Fase 2 não regredir. Ordem: (1) auditar README,
   re-treina no corpus já limpo e re-mede no clone da Fase 0.
 - [x] E) Re-treino pós-limpeza (feito dentro de A; corpus já re-limpo,
   blob u32 corrigido, GGUF final com bandas 9/9 verificadas).
-- [~] B) KN por continuação por visão (lex4/cls9/mix4): pesquisa feita
+- [x] B) KN por continuação por visão (lex4/cls9/mix4): pesquisa feita
   em `docs/PESQUISA_MORFOLOGIA_KN.md` (Kneser & Ney 1995; Chen & Goodman
-  1998); absoluto descartado em `docs/KN_NEGATIVO.md`. Implementação
-  superposta ao JM por faixa pendente.
+  1998); absoluto descartado em `docs/KN_NEGATIVO.md`. Forma completa
+  (MOD+CONT) medida em 2026-12-17 e **negativa** (IV 596 vs 576 na
+  cláusula, 419 vs 409 no fatorado; `docs/KN_MOD.md`). Descontos
+  persistidos no GGUF e testes em `tests/kn_descontos.rs`; default
+  desligado.
 - [x] C) Morfologia induzida: pesquisa feita (Morfessor BSD-2 2.0.6,
   RSLP Orengo & Huyck, Snowball-PT, UniMorph pendente de licença);
   Morfessor treinado (116k tipos, 273 s) e inventário de **1.074 raízes**
@@ -168,7 +174,7 @@ de qualquer número de produção) → B (médio) → C (pesquisa) → D (extern
 Cada item só fecha com: commit de código + teste direcionado +
 `cargo check --all-targets` + número medido em held-out + doc.
 
-## Fase 5: aplicações reais totais — EM ANDAMENTO (2026-11-07)
+## Fase 5: aplicações reais totais — FECHADA NO MECÂNICO (2026-11-08)
 
 Fila de otimizações maiores (ordem de retorno/custo):
 

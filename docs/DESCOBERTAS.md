@@ -48,6 +48,8 @@
 | KN modificado | piora IV (606→621) e fatorado (409→435) | opt-in, default off | KN_MOD |
 | Top-p como solução do lastro | não move a fração rara | knob opt-in, não resolve sozinho | FASE7_QUALIDADE §5 |
 | Fatorado como default | geração sem SNN degenera | mantido opt-in | FASE7_QUALIDADE §8 |
+| KN completo (MOD+CONT por visão) | IV 596 vs 576; fatorado 419 vs 409 | opt-in, default off | KN_MOD |
+| Filtro de ruído numérico/markup | IV 609 vs 576 no clone | opt-in, default off | FASE7_QUALIDADE §7.3 |
 
 ## 5. Como reproduzir
 
@@ -76,8 +78,8 @@ for i in 1 2; do AMADEUS_SUBWORD=1 ./target/release/gerar \
 
 - Qualidade subjetiva do v9 (julgamento do usuário; AGENTS.md).
 - Filtro de números/códigos/ISBN no corpus → v10.
-- Limpeza de markup residual (`{`, `}`, `|`, `=`) na geração.
-- Modo que combine SNN + fatorado.
+- Modo SNN+fatorado além do teste preliminar (1 prompt × 2 repetições):
+  falta avaliar o texto e medir bigramas do corpus.
 - Custo do DF em corpus maior (o v9 usou 6.024 documentos).
 
 ## 7. A chave do CUBO precisa ser reproduzível na inferência (2026-11-15)
@@ -211,3 +213,10 @@ no SNN puro).
 avaliação subjetiva do texto. A hipótese de promover a cascata a padrão
 foi rejeitada por dominância (18% a 22% de bigramas, abaixo do `--ctx 1.0`
 nos dois modelos).
+
+**Variante fatorada (`--snn-fatorado`).** Usa o cubo fatorado como
+distribuição de contexto no mesmo produto de especialistas. No v11, com
+o mesmo prompt/semente (`n=40`, 2 repetições), o acerto de ordem 2 subiu
+de 6,8% (SNN pura) para **50,6%** (contra 32,1% do `--ctx 1.0`), e a
+cauda rara caiu para 0–1 palavra por sequência. Teste preliminar: falta
+avaliação subjetiva e medição dos bigramas do corpus.
