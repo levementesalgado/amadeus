@@ -962,7 +962,7 @@ impl HyperCube {
     }
 
     pub fn sample_lex_modulated(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng, graph: Option<&HashMap<u32, u32>>, alpha: f32) -> u32 {
-        let mut dist = self.dist_raw(history, clause_depths, graph, alpha);
+        let dist = self.dist_raw(history, clause_depths, graph, alpha);
 
         if dist.is_empty() { return 0; }
 
@@ -1087,6 +1087,15 @@ impl HyperCube {
             }
             None => { data.extend_from_slice(&0u32.to_le_bytes()); }
         }
+        // Seção opcional de descontos KN modificados (depois das bandas;
+        // blobs antigos terminam antes). Flag u32 + 3 f32.
+        match self.kn_discounts {
+            Some(d) => {
+                data.extend_from_slice(&1u32.to_le_bytes());
+                for v in d { data.extend_from_slice(&v.to_le_bytes()); }
+            }
+            None => { data.extend_from_slice(&0u32.to_le_bytes()); }
+        }
     }
 
     pub fn load(&mut self, data: &[u8], off: &mut usize) {
@@ -1115,6 +1124,20 @@ impl HyperCube {
                     }
                 }
                 self.lambdas_by_band = Some(bands);
+            }
+        }
+        // Seção opcional de descontos KN (blobs antigos terminam antes).
+        self.kn_discounts = None;
+        if *off + 4 <= data.len() {
+            let has = u32::from_le_bytes(data[*off..*off+4].try_into().unwrap());
+            *off += 4;
+            if has == 1 && *off + 12 <= data.len() {
+                let mut d = [0f32; 3];
+                for v in &mut d {
+                    *v = f32::from_le_bytes(data[*off..*off+4].try_into().unwrap());
+                    *off += 4;
+                }
+                self.kn_discounts = Some(d);
             }
         }
     }
