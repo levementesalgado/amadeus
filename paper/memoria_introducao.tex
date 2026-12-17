@@ -1,0 +1,128 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazilian,provide=*]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{natbib}
+\usepackage[hidelinks]{hyperref}
+
+
+\newcommand{\amadeus}{AMADEUS}
+\newcommand{\lex}{\mathrm{lex}}
+\newcommand{\morph}{\mathrm{morph}}
+\newcommand{\ctx}{\mathrm{ctx}}
+\newcommand{\PPL}{\mathrm{PPL}}
+\newcommand{\IV}{\mathrm{IV}}
+\newcommand{\code}[1]{\texttt{#1}}
+\setlength{\emergencystretch}{2em}
+
+\title{Memória, Você Precisa de Mais Disto\\[0.5em]
+\large Memória explícita, morfologia e escala em modelos de linguagem de baixo recurso}
+\author{}
+\date{}
+\setcitestyle{authoryear,round,semicolon,aysep={,},yysep={;}}
+\setlength{\bibhang}{0pt}
+\setlength{\bibsep}{1em}
+\addto\captionsbrazilian{\renewcommand{\refname}{REFERÊNCIAS}}
+
+\begin{document}
+\maketitle
+
+\section{Introdução}
+
+A escala em modelos de linguagem passou a ser medida, na literatura, em
+parâmetros, tokens e FLOPs \citep{kaplan2020,hoffmann2022}. Essa lente é
+útil, mas uma pergunta anterior permanece oculta: o que o modelo precisa
+\emph{lembrar} para prever o próximo token? Em um transformer, essa pergunta
+é resolvida por atenção sobre um contexto limitado e por parâmetros que
+comprimem regularidades do corpus \citep{vaswani2017}. Na \amadeus{}
+(\emph{Adaptive Morphological Architecture for Dynamic Embodied
+Understanding System}), motor de inferência em Rust executado apenas em CPU,
+a mesma pergunta é resolvida com memória explícita: tabelas que associam
+contextos a distribuições de continuação, organizadas em quatro níveis e
+podadas por suporte estatístico.
+
+A hipótese deste trabalho é que essa escolha não é uma curiosidade de
+implementação, pois altera o regime de escala. Quando o orçamento se resume a
+uma CPU e a poucos gigabytes, supõe-se que memória endereçável e
+representação morfológica possam render perplexidade menor do que parâmetros
+densos. Medições preliminares realizadas com a \amadeus{} em corpus em
+português sustentam parcialmente essa hipótese, mas a comparação com um
+transformer sobre o mesmo corpus ainda não foi realizada.
+
+Há um segundo problema, de natureza metodológica. A perplexidade agregada é
+uma média sobre a distribuição de frequência. Como a distribuição de Zipf
+tem massa concentrada na cabeça e uma cauda longa de eventos raros
+\citep{zipf1949,heaps1978,chacomaZanette2020,fontclos2013}, a média pode ser
+melhorada sem que a cauda seja resolvida. Se a memória é o mecanismo que
+deveria atacar a cauda, a avaliação precisa separar as faixas de contagem.
+Por isso, propõe-se neste trabalho avaliar a perplexidade in-vocabulário
+(IV), a perplexidade por faixa de contagem e a fração de palavras raras na
+geração, e não apenas um número global.
+
+A justificativa é prática e científica. Do ponto de vista prático, um
+modelo de linguagem que pode ser treinado e executado em CPU, com poucos
+gigabytes de memória, é acessível em hardware modesto, sem depender de GPU.
+Além disso, como cada contexto tem endereço, custo e política de acesso
+explícitos, o comportamento do modelo pode ser auditado, o que não ocorre
+quando o conhecimento fica em um estado latente implícito. Do ponto de vista
+científico, a avaliação por faixa de contagem permite diagnosticar a cauda
+rara em corpus em português, o que a perplexidade agregada não permite.
+
+Diante disso, o objetivo geral deste trabalho é investigar se memória
+explícita endereçável e representação morfológica, tal como implementadas na
+\amadeus, oferecem melhor relação entre perplexidade e orçamento de memória
+do que parâmetros densos, em CPU e em corpus em português. Para isso, os
+objetivos específicos são concluir a implementação da \amadeus, treinar
+baselines externos sobre o mesmo corpus e repetir as avaliações com múltiplas
+sementes, sendo os resultados apresentados com intervalos de confiança.
+
+\begin{thebibliography}{}
+\raggedright
+
+\bibitem[CHACOMA; ZANETTE(2020)]{chacomaZanette2020}
+CHACOMA, A.; ZANETTE, D. H. Heaps' law and Heaps functions in tagged texts:
+evidences of their linguistic relevance. \textbf{Royal Society Open Science},
+v. 7, n. 3, p. 200008, 2020.
+
+\bibitem[FONT-CLOS et al.(2013)]{fontclos2013}
+FONT-CLOS, F.; BOLEDA, G.; CORRAL, Á. A scaling law beyond Zipf's law and its
+relation to Heaps' law. \textbf{New Journal of Physics}, v. 15, p. 093033,
+2013.
+
+\bibitem[HEAPS(1978)]{heaps1978}
+HEAPS, H. S. \textbf{Information retrieval}: computational and theoretical
+aspects. New York: Academic Press, 1978.
+
+\bibitem[HOFFMANN et al.(2022)]{hoffmann2022}
+HOFFMANN, J. et al. Training compute-optimal large language models. In:
+ADVANCES IN NEURAL INFORMATION PROCESSING SYSTEMS, v. 35, 2022.
+\textbf{Anais} [...]. 2022.
+
+\bibitem[KAPLAN et al.(2020)]{kaplan2020}
+KAPLAN, J. et al. \textbf{Scaling laws for neural language models}. [\emph{S.
+l.}]: arXiv, 2020. arXiv:2001.08361.
+
+\bibitem[VASWANI et al.(2017)]{vaswani2017}
+VASWANI, A. et al. Attention is all you need. In: ADVANCES IN NEURAL
+INFORMATION PROCESSING SYSTEMS, v. 30, 2017. \textbf{Anais} [...]. 2017.
+
+\bibitem[ZIPF(1949)]{zipf1949}
+ZIPF, G. K. \textbf{Human behavior and the principle of least effort}.
+Cambridge: Addison-Wesley, 1949.
+
+\end{thebibliography}
+
+\end{document}
