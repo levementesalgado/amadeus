@@ -15,6 +15,7 @@
 //! ```
 
 use amadeus::amadeus_m::compiler::Compiler;
+use amadeus::amadeus_m::corpus::is_ruido_numerico;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::hypercube::{HyperCube, DIM_ALL, DIM_NAMES};
 use amadeus::amadeus_m::syntax::assign_dependencies;
@@ -475,7 +476,20 @@ fn main() {
 
     // Sentenças
     // sentences_of por artigo; achatar mantendo ordem
-    let train_sent_strs: Vec<String> = train_arts.iter().flat_map(|(_, t)| sentences_of(t).into_iter().map(|s| s.to_string())).collect();
+    let filtro_ruido = std::env::var("AMADEUS_FILTRO_RUIDO").is_ok_and(|v| v == "1");
+    let train_sent_strs: Vec<String> = train_arts
+        .iter()
+        .flat_map(|(_, t)| sentences_of(t).into_iter().map(|s| s.to_string()))
+        .filter(|s| !(filtro_ruido && is_ruido_numerico(s)))
+        .collect();
+    if filtro_ruido {
+        let brutas: usize = train_arts.iter().map(|(_, t)| sentences_of(t).len()).sum();
+        println!(
+            "  filtro ruído numérico/markup: {} de {} frases de treino descartadas",
+            brutas - train_sent_strs.len(),
+            brutas
+        );
+    }
     let held_sent_strs: Vec<String> = held_arts.iter().flat_map(|(_, t)| sentences_of(t).into_iter().map(|s| s.to_string())).collect();
     println!("frases train: {} | heldout: {}", train_sent_strs.len(), held_sent_strs.len());
 

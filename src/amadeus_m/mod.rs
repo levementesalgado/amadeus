@@ -15,6 +15,7 @@ pub mod underworld;
 pub mod multicode;
 pub mod token7;
 pub mod document_freq;
+pub mod corpus;
 pub mod compiler;
 pub mod triple_grammar;
 pub mod syntax;
