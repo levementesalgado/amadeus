@@ -5,12 +5,14 @@
 /// elo do lado Amadeus: descreve kernels de inferência como IR e emite
 /// **código Hako** (block mode) que o transpilador do Hako converte em Rust.
 ///
-/// O código Hako emitido referencia o runtime `hako_rt` do Amadeus
-/// (`hako_tensor`, `hako_gemv`, `hako_silu`, …). Assim o plano gerado é
-/// legível e verificável pelo Hako sem arrastar o runtime para dentro do
-/// `.hako`.
+/// O código Hako emitido referencia o runtime do Amadeus
+/// (`crate::hako::rt`: tensores, `gemv`, `silu`, `softmax`, `rmsnorm`,
+/// `saida`). Assim o plano gerado é legível e verificável pelo Hako sem
+/// arrastar o runtime para dentro do `.hako`.
 ///
 /// This module will grow as the Hako compiler takes shape.
+
+pub mod rt;
 
 /// Hako IR node types (planned).
 pub enum HakoIrNode {
@@ -66,6 +68,8 @@ pub enum ElemOp {
     Silu,
     Softmax,
     RmsNorm,
+    /// `regs[output_reg] += regs[input_reg]` (resíduo).
+    Residual,
 }
 
 /// A Hako compilation unit.
@@ -104,13 +108,13 @@ impl HakoModule {
 
     /// Lower an Amadeus attention layer to Hako IR.
     ///
-    /// Convenção de registradores: `0` é a entrada da camada; por cabeça,
-    /// `base = 4*h` guarda `q`, `k`, `v` e a saída. O plano termina com a
-    /// projeção de saída e um resíduo nativo.
+    /// Convenção de registradores: `0` é a entrada da camada (preservada); por
+    /// cabeça, `base = 1 + 4*h` guarda `q`, `k`, `v` e a saída. O plano termina
+    /// cada cabeça com a projeção de saída e o resíduo da entrada.
     pub fn lower_attention(&mut self, n_cabecas: usize) {
         let n_cabecas = n_cabecas.max(1);
         for h in 0..n_cabecas {
-            let base = 4 * h;
+            let base = 1 + 4 * h;
             for (peso, reg) in [
                 (format!("attn.q.peso.{h}"), base),
                 (format!("attn.k.peso.{h}"), base + 1),
@@ -138,8 +142,12 @@ impl HakoModule {
                 output_reg: base + 3,
                 quant: QuantMode::F32,
             });
+            self.nodes.push(HakoIrNode::ElementWise {
+                op: ElemOp::Residual,
+                input_reg: 0,
+                output_reg: base + 3,
+            });
         }
-        self.nodes.push(HakoIrNode::NativeCall("hako_residual".into()));
     }
 
     /// Lower an Amadeus FFN layer to Hako IR.
@@ -163,19 +171,24 @@ impl HakoModule {
             output_reg: 2,
             quant: QuantMode::F32,
         });
-        self.nodes.push(HakoIrNode::NativeCall("hako_residual".into()));
+        self.nodes.push(HakoIrNode::ElementWise {
+            op: ElemOp::Residual,
+            input_reg: 0,
+            output_reg: 2,
+        });
     }
 
     /// Emit Hako source (block mode) from the IR.
     ///
     /// A função gerada recebe os registradores de entrada; o runtime
-    /// `hako_rt` fornece tensores, kernels e a saída (`hako_rt::saida`).
+    /// `crate::hako::rt` fornece tensores, kernels e a saída
+    /// (`crate::hako::rt::saida`).
     pub fn emit(&self) -> String {
         let box_name = ident(&self.name);
         let mut out = String::new();
         out.push_str("// Gerado por amadeus::amadeus_m::hako::HakoModule::emit\n");
         out.push_str(&format!("// Módulo: {}\n", self.name));
-        out.push_str("// Runtime esperado: hako_rt (tensores + kernels do Amadeus)\n\n");
+        out.push_str("// Runtime: crate::hako::rt (tensores + kernels do Amadeus)\n\n");
         out.push_str(&format!("box {box_name} {{\n"));
         out.push_str("    run(regs: &[f32]) {\n");
         out.push_str("        let mut r = regs.to_vec()\n");
@@ -184,7 +197,7 @@ impl HakoModule {
             match node {
                 HakoIrNode::LoadTensor(t) => {
                     out.push_str(&format!(
-                        "        let t_{} = hako_rt::tensor(\"{t}\")\n",
+                        "        let t_{} = crate::hako::rt::tensor(\"{t}\")\n",
                         ident(t)
                     ));
                 }
@@ -200,7 +213,7 @@ impl HakoModule {
                         quant.nome()
                     ));
                     out.push_str(&format!(
-                        "        r[{output_reg}] = hako_rt::gemv(t_{}, r, {input_reg})\n",
+                        "        r[{output_reg}] = crate::hako::rt::gemv(&t_{}, &r, {input_reg})\n",
                         ident(weight_tensor)
                     ));
                 }
@@ -213,24 +226,27 @@ impl HakoModule {
                         "        r[{output_reg}] = r[{input_reg}].max(0.0)\n"
                     )),
                     ElemOp::Silu => out.push_str(&format!(
-                        "        r[{output_reg}] = hako_rt::silu(r[{input_reg}])\n"
+                        "        r[{output_reg}] = crate::hako::rt::silu(r[{input_reg}])\n"
                     )),
                     ElemOp::Softmax => out.push_str(&format!(
-                        "        hako_rt::softmax(&mut r, {input_reg}, {output_reg})\n"
+                        "        crate::hako::rt::softmax(&mut r, {input_reg}, {output_reg})\n"
                     )),
                     ElemOp::RmsNorm => out.push_str(&format!(
-                        "        hako_rt::rmsnorm(&mut r, {input_reg}, {output_reg})\n"
+                        "        crate::hako::rt::rmsnorm(&mut r, {input_reg}, {output_reg})\n"
+                    )),
+                    ElemOp::Residual => out.push_str(&format!(
+                        "        r[{output_reg}] += r[{input_reg}]\n"
                     )),
                 },
                 HakoIrNode::NativeCall(f) => {
-                    out.push_str(&format!("        hako_rt::{f}(&mut r)\n"));
+                    out.push_str(&format!("        crate::hako::rt::{f}(&mut r)\n"));
                 }
             }
         }
 
         // O block mode do Hako descarta o valor da última expressão, então a
         // saída passa pelo runtime em vez de um `return`.
-        out.push_str("        hako_rt::saida(&r)\n");
+        out.push_str("        crate::hako::rt::saida(&r)\n");
         out.push_str("    }\n");
         out.push_str("}\n");
         out
@@ -248,12 +264,12 @@ mod tests {
         let h = m.emit();
         assert!(h.contains("box aten {"), "{h}");
         assert!(h.contains("run(regs: &[f32])"), "{h}");
-        assert!(h.contains("hako_rt::tensor(\"attn.q.peso.0\")"), "{h}");
-        assert!(h.contains("hako_rt::gemv(t_attn_q_peso_0"), "{h}");
-        assert!(h.contains("hako_rt::softmax(&mut r, 0, 3)"), "{h}");
-        assert!(h.contains("hako_rt::softmax(&mut r, 4, 7)"), "{h}");
-        assert!(h.contains("hako_rt::hako_residual(&mut r)"), "{h}");
-        assert!(h.contains("hako_rt::saida(&r)"), "{h}");
+        assert!(h.contains("crate::hako::rt::tensor(\"attn.q.peso.0\")"), "{h}");
+        assert!(h.contains("crate::hako::rt::gemv(&t_attn_q_peso_0, &r, 0)"), "{h}");
+        assert!(h.contains("crate::hako::rt::softmax(&mut r, 1, 4)"), "{h}");
+        assert!(h.contains("crate::hako::rt::softmax(&mut r, 5, 8)"), "{h}");
+        assert!(h.contains("r[4] += r[0]"), "{h}");
+        assert!(h.contains("crate::hako::rt::saida(&r)"), "{h}");
     }
 
     #[test]
@@ -262,8 +278,9 @@ mod tests {
         m.lower_ffn();
         let h = m.emit();
         assert!(h.contains("box ffn_1 {"), "{h}");
-        assert!(h.contains("hako_rt::silu(r[1])"), "{h}");
-        assert!(h.contains("hako_rt::gemv(t_ffn_down_peso, r, 1)"), "{h}");
+        assert!(h.contains("crate::hako::rt::silu(r[1])"), "{h}");
+        assert!(h.contains("crate::hako::rt::gemv(&t_ffn_down_peso, &r, 1)"), "{h}");
+        assert!(h.contains("r[2] += r[0]"), "{h}");
     }
 
     #[test]
