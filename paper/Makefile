@@ -2,9 +2,8 @@ TEX = memory_you_need_more_this
 
 all: $(TEX).pdf
 
-$(TEX).pdf: $(TEX).tex refs.bib
+$(TEX).pdf: $(TEX).tex
 	pdflatex -interaction=nonstopmode $(TEX).tex
-	bibtex $(TEX)
 	pdflatex -interaction=nonstopmode $(TEX).tex
 	pdflatex -interaction=nonstopmode $(TEX).tex
 
