@@ -16,7 +16,7 @@ fn lexico_sobrevive_ao_gguf() {
     }
     let roots: Vec<String> = lexicon.keys().cloned().collect();
 
-    let mut g = TripleGrammar::new(3);
+    let g = TripleGrammar::new(3);
     g.save_gguf("/tmp/amadeus_lex_test.gguf", &lexicon, &roots)
         .expect("save");
 

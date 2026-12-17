@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use memmap2::Mmap;
-use crate::quant::gguf::{parse_header, GgufValue};
+use crate::quant::gguf::parse_header;
 use super::embedding_compressor::{EmbeddingCompressor, interpolate_graphs};
 
 /// Loader dual-GGUF: mmap simultâneo de grammar + modelo comercial
@@ -177,7 +177,7 @@ impl GgufMmapReader {
                 if start + byte_size > self.data.len() { return None; }
                 let raw = &self.data[start..start + byte_size];
                 Some(raw.chunks_exact(2).map(|c| {
-                    let bits = u16::from_le_bytes(c.try_into().unwrap());
+                    let _bits = u16::from_le_bytes(c.try_into().unwrap());
                     super::embedding_compressor::f16_to_f32([c[0], c[1]])
                 }).collect())
             }
