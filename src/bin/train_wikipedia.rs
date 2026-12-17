@@ -3,6 +3,7 @@ use amadeus::amadeus_m::compiler::Compiler;
 use amadeus::amadeus_m::token7::Token7;
 use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
 use amadeus::amadeus_m::document_freq::{contar_df, filtrar_df, min_df_do_ambiente};
+use amadeus::amadeus_m::corpus::is_ruido_numerico;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -328,10 +329,32 @@ fn main() {
         .split(|c| c == '.' || c == '!' || c == '?')
         .filter(|s| s.trim().len() > 10)
         .collect();
-    let sentences: Vec<&str> = raw_sentences.iter().copied().filter(|s| !is_english_sentence(s)).collect();
-    let desc_en = raw_sentences.len() - sentences.len();
+    let filtro_ruido = std::env::var("AMADEUS_FILTRO_RUIDO").is_ok_and(|v| v == "1");
+    let sentences: Vec<&str> = raw_sentences
+        .iter()
+        .copied()
+        .filter(|s| !is_english_sentence(s))
+        .filter(|s| !(filtro_ruido && is_ruido_numerico(s)))
+        .collect();
+    let desc_en = raw_sentences
+        .iter()
+        .filter(|s| is_english_sentence(s))
+        .count();
+    let desc_ruido = if filtro_ruido {
+        raw_sentences
+            .iter()
+            .filter(|s| !is_english_sentence(s) && is_ruido_numerico(s))
+            .count()
+    } else {
+        0
+    };
 
-    println!("  {} frases extraídas ({} em inglês descartadas)", sentences.len(), desc_en);
+    println!(
+        "  {} frases extraídas ({} em inglês, {} ruído numérico/markup descartadas)",
+        sentences.len(),
+        desc_en,
+        desc_ruido
+    );
 
     // Limite de tokens. A tabela de contextos do CUBO cresce ~quadraticamente
     // com o corpus: 1,19M de tokens produz 7,67 milhões de contextos e ~3,6 GB
@@ -681,7 +704,7 @@ fn main() {
     println!("  Métricas de memória / spill:");
     for (name, cube) in [("clause", &grammar.hier.clause), ("sentence", &grammar.hier.sentence), ("paragraph", &grammar.hier.paragraph), ("text", &grammar.hier.text)] {
         let mem = cube.table.memory_bytes();
-        let idx = cube.table.memory_bytes(); // aproximação
+        let _idx = cube.table.memory_bytes(); // aproximação
         println!("    {}: table {} bytes", name, mem);
     }
     println!();
@@ -791,6 +814,32 @@ fn main() {
             }
             println!("  fatorado: bandas estimadas nas 3 visões");
         }
+    }
+
+    // ─── FASE 7.6: KN completo (opt-in) ───
+    // Descontos KN modificados por contagem (e, com AMADEUS_KN_CONT,
+    // contagens de continuação) estimados no próprio cubo e persistidos no
+    // GGUF. Opt-in: o KN modificado mediu pior PPL na Fase 2; esta fase só
+    // existe para a forma completa ser reproduzível.
+    if std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1") {
+        println!("▸ FASE 7.6: Descontos KN (opt-in)...");
+        let cont = std::env::var("AMADEUS_KN_CONT").is_ok_and(|v| v == "1");
+        grammar.hier.clause.compute_kn_discounts();
+        if cont { grammar.hier.clause.compute_continuation(); }
+        if let Some(d) = grammar.hier.clause.kn_discounts {
+            println!("  clause: D1={:.3} D2={:.3} D3+={:.3}", d[0], d[1], d[2]);
+        }
+        if let Some(f) = grammar.factored.as_mut() {
+            for (i, v) in f.views.iter_mut().enumerate() {
+                v.compute_kn_discounts();
+                if cont { v.compute_continuation(); }
+                if let Some(d) = v.kn_discounts {
+                    println!("  visão {} (ord{}): D1={:.3} D2={:.3} D3+={:.3}",
+                        f.names[i], v.order, d[0], d[1], d[2]);
+                }
+            }
+        }
+        if cont { println!("  continuação: clause {} lexemas", grammar.hier.clause.cont.len()); }
     }
 
     // ─── FASE 8: Salvar ───
