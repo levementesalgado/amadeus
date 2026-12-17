@@ -492,7 +492,7 @@ seção 7 de `docs/DESCOBERTAS.md`.
 | `src/amadeus_m/` | núcleo: `compiler`, `token7`, `hypercube`, `ctx_table`, `shard`, `hierarchical`, `syntax`, `semantics`, `triple_grammar`, SNN |
 | `src/bin/` | binários de treino, geração, medição e diagnóstico (seção 11) |
 | `src/quant/`, `src/tensor/` | GGUF e operações tensoriais compartilhadas |
-| `tests/` | 15 arquivos de integração, 78 testes, além de 16 na biblioteca |
+| `tests/` | 14 arquivos de integração, 78 testes, além de 20 na biblioteca |
 | `training/` | GGUFs, `.bin` e shards (fora do git); v11 é o modelo medido, v12 é experimental |
 | `underworld/` | seed linguística de 40 palavras usada pelo modelo-demo PCFG |
 | `data/morfessor_roots.txt` | 1.074 raízes extras usadas no treino e no prompt |

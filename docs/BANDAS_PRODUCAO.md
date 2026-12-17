@@ -64,8 +64,13 @@ clone fresco (que também perde 10%).
 - ✅ A (bandas em produção) — cláusula + fatorado persistidos; `mede`
   verifica `lambdas_by_band` carregadas.
 - ✅ E (re-treino pós-limpeza) — absorvido no treino acima.
-- [ ] B (KN por continuação) — pesquisa feita (`docs/PESQUISA_MORFOLOGIA_KN.md`
-  a seguir); implementação pendente.
-- [ ] C (morfologia induzida) — Morfessor instalado e treino rápido feito;
-  integração pendente (ver pesquisa).
-- [ ] D (narrativa v6) — sem corpus no disco.
+- [x] B (KN por continuação) — pesquisa feita (`docs/PESQUISA_MORFOLOGIA_KN.md`);
+  forma completa (MOD+CONT) medida em 2026-12-17 e negativa
+  (`docs/KN_MOD.md`): IV 596 vs 576 na cláusula, 419 vs 409 no fatorado.
+  Descontos persistidos no GGUF, opt-in, com testes.
+- [x] C (morfologia induzida) — Morfessor integrado: 1.074 raízes via
+  `AMADEUS_EXTRA_ROOTS`, re-treino de produção e medição em
+  `docs/MORFESSOR.md` (opacas 95,1%→94,6%, IV 704→695). Ganho marginal;
+  opacas de verdade pedem fallback subpalavra.
+- [x] D (narrativa v6) — resolvida com a Carolina `pub`
+  (`training/narrative_carolina`, 21 textos, `docs/NARRATIVA_CAROLINA.md`).

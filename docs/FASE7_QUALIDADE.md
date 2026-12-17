@@ -178,6 +178,36 @@ métrica de lastro (não são alfabéticos), mas visualmente pesam. Candidato
 mecânico: filtrar tokens dominados por dígitos/`q\d+`/ISBN no corpus e
 medir de novo.
 
+### 7.3 Filtro de ruído numérico/markup (opt-in)
+
+Implementado em `src/amadeus_m/corpus.rs` (`is_ruido_numerico`) e ligado
+no `train_wikipedia` por `AMADEUS_FILTRO_RUIDO=1` (default desligado,
+nenhum GGUF antigo muda). Descarta a sentença quando:
+
+- contém marcador forte: ISBN, URL, `wikitable`, `style=`, `align=`,
+  `categoria:`, `imagem=`, `ficheiro:`, `predefinição:`;
+- ou tem ≥30% de tokens numéricos/código (`1920`, `q1`, `12:30`,
+  `2ª`) numa sentença de pelo menos 4 tokens.
+
+Números comuns em prosa ("Ele tinha 3 anos e 2 meses") passam. 4 testes
+unitários no módulo.
+
+Medição (clone da Fase 0, v9, mesmo orçamento de 300k tokens; o
+held-out não é filtrado):
+
+| métrica | base | com filtro |
+|---|---:|---:|
+| `PPL_lex_IV` | 576,07 | **609,35** (pior) |
+| `PPL_palavra(IV)` | 1270,67 | **1325,72** (pior) |
+| `PPL_palavra_reconstruida_IV` | 2411,76 | **2580,24** (pior) |
+| rara(1–9) PPL | 171735,70 | **175876,40** (pior) |
+
+Foram descartadas 5.918 de 123.044 frases de treino (4,8%).
+
+**Veredito: não adotar.** O filtro tira frases que também davam contexto
+útil; com orçamento fixo o modelo vê mais do restante do corpus e ainda
+assim piora em todas as métricas. Fica opt-in e desligado por padrão.
+
 ## 8. `--dois-fases` como default? Comparação feita — manter opt-in
 
 5 prompts, v9, seed 7, `--continuar --n 30`, mesmo pipeline. O fatorado
@@ -197,10 +227,35 @@ utilizável**; não ligar `--dois-fases` como default. Só faria sentido
 com um modo SNN+fatorado e limpeza de markup — experimento maior, não
 mecânico.
 
+### 8.1 SNN + fatorado (`--snn-fatorado`) — implementado
+
+`TripleGrammar::snn_context_dist` usa o cubo fatorado como distribuição
+de contexto no produto de especialistas do modo SNN (`sample_cohesive_ctx`,
+peso 1), em vez do CUBO `clause` do `--ctx`. Exposto por
+`gerar --snn-fatorado` / `AMADEUS_SNN_FATORADO=1`; sem fatorado no GGUF
+cai no comportamento de `--ctx`.
+
+Protocolo: v11, mesmo prompt ("o Brasil é um país grande"), `--n 40
+--reps 2 --seed 7 --continuar`, subword + raízes extras. Acerto de
+contexto por ordem 2 e lastro:
+
+| modo | n=2 | rara por sequência | cnt médio |
+|---|---:|---:|---:|
+| SNN puro | 6,8% | 13 / 20 | 5.321 / 3.262 |
+| `--ctx 1.0` | 32,1% | 2 | 37.577 |
+| `--snn-fatorado` | **50,6%** | 1 / 0 | 76.795 / 52.521 |
+
+Positivo no critério objetivo (contexto e cauda rara), mas é **1 prompt
+× 2 repetições**: o padrão continua `w = 0` até a avaliação subjetiva do
+texto.
+
 ## 9. Estado da Fase 7
 
 Feito e medido: `--continuar`, densidade/lastro, reprodutibilidade por
 seed, IDs Carolina, v8 limpo, `--top-p`, filtro DF + v9 (PPL IV −5,3%,
-cauda rara ~64% → ~43%). Próximos candidatos mecânicos: filtrar
-números/códigos do corpus; limpar markup residual (`{`, `}`, `|`, `=`).
-A decisão de adotar o v9 como produção é do usuário (julgamento visual).
+cauda rara ~64% → ~43%). Feito e verificado na geração com o v11: markup
+residual (`{`, `}`, `|`, `=`) é descartado no `decompilar` do `gerar`.
+Feito e medido como negativo: filtro de ruído numérico/markup no treino
+(`AMADEUS_FILTRO_RUIDO=1`, §7.3) — IV 576→609, então segue desligado.
+Números/códigos do corpus (anos, ISBN, `q\d+`) continuam saindo. A
+decisão de adotar o v9 como produção é do usuário (julgamento visual).
