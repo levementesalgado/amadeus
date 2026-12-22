@@ -16,6 +16,8 @@ não troca o padrão científico. Ele congela como medir depois.
 | `tools/avaliacao.py` | métricas, split, bootstrap agrupado, Holm e Benjamini-Hochberg |
 | `tools/avaliacao_teste.py` | testes sintéticos do instrumento |
 | `tools/verifica_determinismo.py` | mesmo comando em processos separados com hash de saída |
+| `tools/guia_atencao_cego.py` | guia de atenção antes das notas, só com id, prompt e texto |
+| `tools/guia_atencao_cego_teste.py` | testes sintéticos do guia cego |
 
 Prompts de desenvolvimento são para depurar instrumento e determinismo.
 Eles não são o conjunto confirmatório de teste e não devem ser usados para
@@ -141,6 +143,38 @@ python3 tools/verifica_determinismo.py --repeticoes 3 -- \
 
 Divergência de stdout, stderr ou código de saída entre processos é defeito
 de reprodutibilidade. Não tratar como variância amostral.
+
+## Guia de atenção cego antes das notas
+
+Quando Mateus for julgar, o guia de atenção deve ser gerado somente do
+pacote cego com `id`, `prompt` e `texto`. A ferramenta recusa campos de
+condição, modelo, modo, seed ou tratamento. Ela não abre a chave, não
+ranqueia amostras, não sugere nota e não compara condições.
+
+```bash
+python3 tools/guia_atencao_cego.py pacote-cego.jsonl \
+  --saida-md guia-atencao-cego.md \
+  --saida-json guia-atencao-cego.json
+```
+
+O relatório tem três partes. Análise geral observável resume distribuições
+de tamanho, distinct, loop, número, markup, código, eco do prompt,
+fragmentos sem vogal e palavras funcionais. Padrões observáveis contam
+sinais como repetição, markup, muitos números, fragmentos, eco forte do
+prompt, ausência de eco, frase única longa e coocorrência entre sinais.
+Relatório específico por amostra lista cada id em ordem de id, com métricas
+observáveis, pontos de atenção e perguntas de foco.
+
+Uso para reduzir exaustão e aumentar precisão: ler a análise geral antes da
+primeira nota, julgar em blocos curtos com pausa, olhar o texto inteiro
+antes dos pontos de atenção do id, registrar incerteza e marcações de
+quebra grave, referência ambígua, palavra inventada, despejo de corpus,
+loop e factualidade suspeita, e fazer segunda passagem só nas amostras
+incertas ou com quebra grave, ainda sem abrir a chave.
+
+Sinais automáticos são foco de atenção, não evidência de condição. Análise
+completa por condição, modelo, modo e seed só depois das notas congeladas
+com hash registrado.
 
 ## Limites desta fase
 
