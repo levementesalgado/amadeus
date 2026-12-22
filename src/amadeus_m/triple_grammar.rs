@@ -8,6 +8,239 @@ const FORMAT_VERSION: u32 = 5; // v5: lex 24 bits, unigram linear, lexicon.all (
 /// Versão do blob do CUBO. v2 = chave u64 canônico (antes v1 usava Vec<u128>).
 const CUBO_BLOB_VERSION: u32 = 2;
 
+/// Escritor sequencial com contagem de bytes e buffer de estágio reutilizável.
+///
+/// Registros pequenos são acumulados em `scratch` e descarregados em blocos;
+/// fatias grandes (por exemplo, uma visão fatorada ainda mapeada) vão direto
+/// para o escritor interno. Nenhuma seção precisa existir inteira em RAM.
+struct StreamWriter<W: std::io::Write> {
+    inner: W,
+    written: u64,
+    scratch: Vec<u8>,
+}
+
+impl<W: std::io::Write> StreamWriter<W> {
+    fn new(inner: W) -> Self {
+        Self { inner, written: 0, scratch: Vec::with_capacity(64 * 1024) }
+    }
+
+    fn written(&self) -> u64 {
+        self.written
+    }
+
+    fn write_inner(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.inner.write_all(bytes)?;
+        self.written = self
+            .written
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "tamanho total excede u64"))?;
+        Ok(())
+    }
+
+    fn flush_scratch(&mut self) -> std::io::Result<()> {
+        if self.scratch.is_empty() {
+            return Ok(());
+        }
+        let scratch = std::mem::take(&mut self.scratch);
+        let result = self.write_inner(&scratch);
+        self.scratch = scratch;
+        self.scratch.clear();
+        result
+    }
+
+    /// Escreve bytes já prontos, preservando a ordem com o estágio.
+    fn write_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.flush_scratch()?;
+        self.write_inner(bytes)
+    }
+
+    /// Acumula um registro pequeno no buffer reutilizável.
+    fn stage_bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.len() >= 64 * 1024 {
+            return self.write_bytes(bytes);
+        }
+        if self.scratch.len() + bytes.len() > 64 * 1024 {
+            self.flush_scratch()?;
+        }
+        self.scratch.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn stage_u16(&mut self, value: u16) -> std::io::Result<()> {
+        self.stage_bytes(&value.to_le_bytes())
+    }
+
+    fn stage_u32(&mut self, value: u32) -> std::io::Result<()> {
+        self.stage_bytes(&value.to_le_bytes())
+    }
+
+    fn stage_u64(&mut self, value: u64) -> std::io::Result<()> {
+        self.stage_bytes(&value.to_le_bytes())
+    }
+
+    fn stage_f32(&mut self, value: f32) -> std::io::Result<()> {
+        self.stage_bytes(&value.to_le_bytes())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_scratch()?;
+        self.inner.flush()
+    }
+
+    fn into_inner(mut self) -> std::io::Result<W> {
+        self.flush()?;
+        Ok(self.inner)
+    }
+}
+
+/// Tipo de conteúdo de uma seção planejada do GGUF.
+#[derive(Clone, Copy)]
+enum SectionKind {
+    LexiconForms,
+    LexiconRoots,
+    Graph,
+    LexToClass,
+    T2Head,
+    T2Gparent,
+    T2Class,
+    T3Exact,
+    T3Css,
+    T3Cs,
+    T3Cst,
+    T3Class,
+    CuboClause,
+    CuboSentence,
+    CuboParagraph,
+    CuboText,
+    FactoredView(usize),
+    DeferredView(usize),
+    EmptyFactoredView(usize),
+    SnnIh,
+    SnnHo,
+    SnnLabels,
+}
+
+/// Plano de uma seção: nome, tamanho exato em bytes, shape persistido e
+/// deslocamento alinhado dentro da área de dados.
+struct SectionPlan {
+    name: &'static str,
+    kind: SectionKind,
+    size: u64,
+    shape: Vec<u64>,
+    offset: u64,
+}
+
+/// Guarda do arquivo temporário usado na escrita atômica. Remove o temporário
+/// em qualquer saída por erro; depois do rename, `disarm` evita a remoção.
+struct TempFileGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Resolve o destino real da escrita. Se `path` for um symlink, escreve no
+/// alvo e preserva o link, inclusive quando o alvo ainda não existe.
+fn resolve_save_destination(path: &std::path::Path) -> std::path::PathBuf {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return path.to_path_buf();
+    };
+    if !metadata.file_type().is_symlink() {
+        return path.to_path_buf();
+    }
+    if let Ok(target) = fs::canonicalize(path) {
+        return target;
+    }
+    match fs::read_link(path) {
+        Ok(target) if target.is_absolute() => target,
+        Ok(target) => match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(target),
+            _ => target,
+        },
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+/// Cria um temporário exclusivo no mesmo diretório do destino, condição para
+/// o rename final ser atômico no mesmo sistema de arquivos.
+fn create_temp_file(
+    dir: &std::path::Path,
+    file_name: &std::ffi::OsStr,
+) -> std::io::Result<(std::path::PathBuf, fs::File)> {
+    let base = file_name.to_string_lossy();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0..100u32 {
+        let candidate = dir.join(format!(
+            ".{base}.tmp.{}.{}.{}",
+            std::process::id(),
+            nanos,
+            attempt
+        ));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "não foi possível criar arquivo temporário exclusivo",
+    ))
+}
+
+/// Sincroniza o diretório após o rename, para a troca de nome sobreviver a
+/// uma queda de energia. Só o Unix expõe isso de forma portável aqui.
+fn sync_parent_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+/// Faixa de bytes de um tensor no arquivo, com aritmética verificada.
+///
+/// O tamanho vem do produto do shape vezes 4, como no formato atual, mesmo
+/// nas seções cujo shape diverge do tamanho gravado. Shape absurdo, produto
+/// com overflow ou faixa fora do arquivo devolvem `None`.
+fn gguf_tensor_range(
+    data_offset: u64,
+    info: &crate::quant::gguf::GgufTensorInfo,
+    file_len: usize,
+) -> Option<std::ops::Range<usize>> {
+    let numel = info
+        .shape
+        .iter()
+        .try_fold(1u64, |acc, &dim| acc.checked_mul(dim))?;
+    let byte_size = numel.checked_mul(4)?;
+    let start = data_offset.checked_add(info.offset)?;
+    let end = start.checked_add(byte_size)?;
+    if end > file_len as u64 {
+        return None;
+    }
+    let start = usize::try_from(start).ok()?;
+    let end = usize::try_from(end).ok()?;
+    Some(start..end)
+}
+
 pub struct TripleGrammar {
     pub syntax_order: usize,
     // Hipercubo hierárquico 4 níveis
@@ -47,9 +280,6 @@ pub struct TripleGrammar {
     /// ao lado do GGUF. Ver `shard.rs`.
     pub shard_dir: Option<String>,
     pub snn_enc: Option<crate::amadeus_m::snn::MorphEncoding>,
-    // Bigramas: P(next | prev2, prev1)
-    pub context_bigrams: HashMap<(u32, u32), HashMap<u32, f32>>,
-    pub context_totals: HashMap<(u32, u32), f32>,
     pub unigrams: HashMap<u32, f32>,
     // Coesão semântica: topic tracking
     pub topic_graph: u32,
@@ -72,6 +302,11 @@ pub struct TripleGrammar {
     /// Visões fatoradas (Fase 2): lex4 + cls9 + mix4. `None` = modelo sem
     /// fatorado (GGUF antigo); geração cai para a cláusula única.
     pub factored: Option<crate::amadeus_m::factored::FactoredCube>,
+    /// Fatorado persistido ainda não parseado. O mmap mantém o arquivo
+    /// consistente até `ensure_factored`; páginas não tocadas não entram
+    /// no RSS. No máximo um de `factored` e `factored_deferred` é `Some`
+    /// nos caminhos internos.
+    pub factored_deferred: Option<crate::amadeus_m::factored::DeferredFactored>,
     /// Diagnóstico do modo SNN: quantos tokens foram gerados e em quantos o
     /// lexema final coincidiu com o que o CUBO previu a partir do contexto.
     /// No modo SNN o lexema final vem de `sample_cohesive` (features +
@@ -128,8 +363,6 @@ impl TripleGrammar {
             snn: None,
             shard_dir: None,
             snn_enc: None,
-            context_bigrams: HashMap::new(),
-            context_totals: HashMap::new(),
             unigrams: HashMap::new(),
             topic_graph: 0,
             topic_momentum: 0.8,
@@ -139,6 +372,7 @@ impl TripleGrammar {
             form_to_id: HashMap::new(),
             id_morph_form: HashMap::new(),
             factored: None,
+            factored_deferred: None,
             snn_passos: 0,
             snn_mantidos: 0,
             snn_ctx_weight: 0.0,
@@ -146,6 +380,38 @@ impl TripleGrammar {
             morph_canonico: std::env::var("AMADEUS_MORPH_CANONICO").is_ok_and(|v| v == "1"),
             restrito: std::env::var("AMADEUS_RESTRITO").is_ok_and(|v| v == "1"),
         }
+    }
+
+    /// Há fatorado materializado ou persistido aguardando parse.
+    pub fn has_factored(&self) -> bool {
+        self.factored.is_some() || self.factored_deferred.is_some()
+    }
+
+    /// O fatorado foi carregado do GGUF, mas ainda não foi parseado.
+    pub fn factored_pending(&self) -> bool {
+        self.factored_deferred.is_some()
+    }
+
+    /// Materializa o fatorado preguiçoso, se houver.
+    ///
+    /// Devolve `true` quando há fatorado utilizável depois da chamada.
+    pub fn ensure_factored(&mut self) -> std::io::Result<bool> {
+        if self.factored.is_some() {
+            self.factored_deferred = None;
+            return Ok(true);
+        }
+        let Some(deferred) = self.factored_deferred.take() else {
+            return Ok(false);
+        };
+        eprintln!("  CUBO fatorado: materializando visões persistidas");
+        let mut factored = crate::amadeus_m::factored::FactoredCube::new();
+        for (index, view) in deferred.views.iter().enumerate() {
+            if let Some(blob) = view {
+                Self::read_cubo_blob(&deferred.mmap[blob.range.clone()], &mut factored.views[index]);
+            }
+        }
+        self.factored = Some(factored);
+        Ok(true)
     }
 
     // ─── Construir SNN a partir das tabelas gramaticais ───
@@ -359,93 +625,6 @@ impl TripleGrammar {
         }
 
         modulated.last().map(|&(id, _)| id).unwrap_or(candidate)
-    }
-
-    // ─── Amostragem com contexto (bigramas) ───
-    pub fn sample_lex_with_context(
-        &mut self,
-        morph: u16,
-        syn_func: u8,
-        style: u16,
-        cls: u8,
-        candidate: u32,
-        prev2_lex: u32,
-        prev1_lex: u32,
-        context_weight: f32,
-    ) -> u32 {
-        // 1. Distribuição morfológica do grammar
-        let key_exact = (morph, syn_func, style);
-        let key_css = (cls, syn_func, style);
-        let key_cs = (cls, syn_func);
-
-        let morph_dist: Vec<(u32, f32)> = self.lexicon.get(&key_exact)
-            .or(self.lexicon_cls_syn_style.get(&key_css))
-            .or(self.lexicon_cls_syn.get(&key_cs))
-            .or(self.lexicon_class.get(&cls))
-            .map(|m| {
-                let total: f32 = m.values().sum();
-                if total > 0.0 {
-                    m.iter().map(|(&id, &count)| (id, count / total)).collect()
-                } else {
-                    Vec::new()
-                }
-            })
-            .unwrap_or_default();
-
-        // 2. Distribuição de contexto (bigramas)
-        let ctx_key = (prev2_lex, prev1_lex);
-        let ctx_dist: Vec<(u32, f32)> = if let Some(candidates) = self.context_bigrams.get(&ctx_key) {
-            let total = self.context_totals.get(&ctx_key).copied().unwrap_or(1.0);
-            candidates.iter().map(|(&id, &count)| (id, count / total)).collect()
-        } else {
-            // Fallback: bigramas por classe (P(next | prev_class))
-            let prev1_class = self.lex_to_class.get(&prev1_lex).copied().unwrap_or(0);
-            let mut class_words: Vec<(u32, f32)> = Vec::new();
-            for (&id, &cls) in &self.lex_to_class {
-                if cls == prev1_class && id != prev1_lex {
-                    let freq = self.unigrams.get(&id).copied().unwrap_or(0.0);
-                    if freq > 0.0 {
-                        class_words.push((id, freq));
-                    }
-                }
-            }
-            let total: f32 = class_words.iter().map(|(_, f)| f).sum();
-            if total > 0.0 {
-                class_words.iter().map(|&(id, f)| (id, f / total * 0.5)).collect()
-            } else {
-                Vec::new()
-            }
-        };
-
-        // 3. Combinar distribuições
-        let mut combined: HashMap<u32, f32> = HashMap::new();
-
-        for &(id, prob) in &morph_dist {
-            *combined.entry(id).or_insert(0.0) += prob * (1.0 - context_weight);
-        }
-        for &(id, prob) in &ctx_dist {
-            *combined.entry(id).or_insert(0.0) += prob * context_weight;
-        }
-
-        if combined.is_empty() {
-            return candidate;
-        }
-
-        // 4. Amostrar
-        let total: f32 = combined.values().sum();
-        if total <= 0.0 {
-            return candidate;
-        }
-
-        let mut r = self.rng.f32() * total;
-        for (&id, &prob) in &combined {
-            r -= prob;
-            if r <= 0.0 {
-                return id;
-            }
-        }
-
-        *combined.keys().next().unwrap_or(&candidate)
     }
 
     // ─── GRAPH: Hamming distance para similaridade semântica ───
@@ -1035,17 +1214,6 @@ impl TripleGrammar {
     }
 
     pub fn train(&mut self, tokens: &[Token7]) {
-        // Bigramas: P(next | prev2, prev1)
-        for i in 2..tokens.len() {
-            if tokens[i].lex == 0 || tokens[i-1].lex == 0 || tokens[i-2].lex == 0 {
-                continue;
-            }
-            let key = (tokens[i-2].lex, tokens[i-1].lex);
-            let next = tokens[i].lex;
-            *self.context_bigrams.entry(key).or_default().entry(next).or_insert(0.0) += 1.0;
-            *self.context_totals.entry(key).or_insert(0.0) += 1.0;
-        }
-
         // Unigramas
         for t in tokens {
             if t.lex != 0 {
@@ -1122,6 +1290,7 @@ impl TripleGrammar {
 
         // Visões fatoradas (Fase 2): treino incremental por fragmento,
         // mesma preparação (deps+profundidades) do hier.
+        let _ = self.ensure_factored();
         if self.factored.is_none() {
             self.factored = Some(crate::amadeus_m::factored::FactoredCube::new());
         }
@@ -1454,7 +1623,7 @@ impl TripleGrammar {
     /// o lex é amostrado entre os candidatos compatíveis. Sem `factored`
     /// (GGUF antigo), cai para `generate`.
     pub fn generate_two_phase(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
-        if self.factored.is_none() { return self.generate(seed, max_len); }
+        if !self.ensure_factored().unwrap_or(false) { return self.generate(seed, max_len); }
         let seed = self.enriquecer_seed(seed);
         let mut out = seed.clone();
         let temp = self.temperature.max(0.01);
@@ -1483,20 +1652,15 @@ impl TripleGrammar {
         history: &[Token7],
         clause_depths: &[u8],
         ctx_weight: f64,
+        clause_dist: HashMap<u32, f32>,
     ) -> Option<(HashMap<u32, f32>, f64)> {
-        if self.snn_factored {
+        if self.snn_factored && self.ensure_factored().unwrap_or(false) {
             if let Some(f) = self.factored.as_mut() {
                 return Some((f.lex_dist(history, clause_depths), 1.0));
             }
         }
         if ctx_weight > 0.0 {
-            let dist = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
-                self.hier.clause.lex_dist(
-                    history, clause_depths, Some(&self.graph), self.graph_alpha,
-                )
-            } else {
-                self.hier.clause.lex_dist(history, clause_depths, None, 0.0)
-            };
+            let dist = crate::amadeus_m::hypercube::HyperCube::normalize_dist(clause_dist);
             return Some((dist, ctx_weight));
         }
         None
@@ -1523,12 +1687,21 @@ impl TripleGrammar {
             let clause_depths = Self::compute_clause_depths(&syn_history);
             let temp = self.temperature.max(0.01);
 
-            // 1. CUBO prediz lex_id
-            let cubo_lex = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
-                self.hier.clause.sample_lex_modulated(&syn_history, &clause_depths, temp, self.exploration_rate, &mut self.rng, Some(&self.graph), self.graph_alpha)
+            // 1. CUBO prediz lex_id. A distribuição crua é montada uma vez:
+            // amostrar dela preserva RNG e fronteiras; normalizar depois
+            // produz o mesmo p_ctx do segundo dist_raw antigo.
+            let (graph, alpha) = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
+                (Some(&self.graph), self.graph_alpha)
             } else {
-                self.hier.clause.sample_lex(&syn_history, &clause_depths, temp, self.exploration_rate, &mut self.rng)
+                (None, 0.0)
             };
+            let clause_dist = self.hier.clause.dist_raw(&syn_history, &clause_depths, graph, alpha);
+            let cubo_lex = self.hier.clause.sample_from_dist(
+                &clause_dist,
+                temp,
+                self.exploration_rate,
+                &mut self.rng,
+            );
 
             if cubo_lex == 0 { break; }
 
@@ -1550,7 +1723,7 @@ impl TripleGrammar {
                     .unwrap_or(0.0)
             };
             let cohesive_lex = if let Some((p_ctx, w)) =
-                self.snn_context_dist(&syn_history, &clause_depths, ctx_weight)
+                self.snn_context_dist(&syn_history, &clause_depths, ctx_weight, clause_dist)
             {
                 self.sample_cohesive_ctx(
                     refined.morph, refined.syn_func, refined.style,
@@ -2002,15 +2175,21 @@ impl TripleGrammar {
     // ═══════════════════════════════════════════════════════
 
     /// Export grammar to GGUF format. Tensors use F32 for portability.
+    ///
+    /// A escrita é sequencial: primeiro um plano com nome, tamanho exato e
+    /// shape de cada seção, depois a serialização direta em um temporário no
+    /// mesmo diretório, com verificação de bytes por seção, sync e rename
+    /// atômico. Nenhum blob de seção é montado em RAM. Ordem, alinhamento a
+    /// 4 bytes, padding zero, KV e shapes são os do formato atual, inclusive
+    /// as divergências conhecidas entre shape e tamanho gravado.
     pub fn save_gguf(&self, path: &str, compiler_lexicon: &HashMap<String, (u32, u16, u8, u16)>, compiler_roots: &[String]) -> std::io::Result<()> {
         use crate::quant::gguf::{GgufWriter, GgufKv, GgufValue, GgufTensorInfo};
         use crate::quant::QuantType;
 
-        // ─── 1. Build all tensor data sections first (no padding) ───
-        let mut sections: Vec<(&str, Vec<u8>)> = Vec::new();
+        let syntax_order = u32::try_from(self.syntax_order).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "syntax_order excede u32")
+        })?;
 
-        // Lexicon
-        let mut lex_data = Vec::new();
         // Formas em ordem de id, separadas por \n. Sem isto o tensor
         // `lexicon.forms` só carregava campos numéricos e o modelo salvo não
         // podia ser decodificado: não havia forma de saber qual palavra
@@ -2028,7 +2207,18 @@ impl TripleGrammar {
             forms_by_id.entry(id).or_default().push(form);
         }
         let max_id = forms_by_id.keys().copied().max().unwrap_or(0) as usize;
-        let mut forms: Vec<String> = vec![String::new(); max_id + 1];
+        let n_forms = max_id.checked_add(1).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "id de lexema grande demais")
+        })?;
+        // Um id esparso absurdo pediria um vetor de formas inviável. O erro
+        // controlado substitui a falha de alocação do comportamento antigo.
+        if n_forms.checked_mul(std::mem::size_of::<String>()).is_none_or(|bytes| bytes > (1usize << 31)) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "id de lexema esparso demais para o vetor de formas",
+            ));
+        }
+        let mut forms: Vec<String> = vec![String::new(); n_forms];
         for (&id, cands) in &forms_by_id {
             let mut best = cands[0];
             for &c in &cands[1..] {
@@ -2038,6 +2228,7 @@ impl TripleGrammar {
             }
             forms[id as usize] = best.clone();
         }
+        drop(forms_by_id);
         let mut all_entries: Vec<(&String, u32, u16)> = compiler_lexicon.iter()
             .map(|(f, &(id, morph, _, _))| (f, id, morph))
             .collect();
@@ -2045,166 +2236,150 @@ impl TripleGrammar {
         let forms_all: String = all_entries.iter()
             .map(|(f, id, morph)| format!("{}\t{}\t{}", f.replace(['\t', '\n'], " "), id, morph))
             .collect::<Vec<_>>().join("\n");
-        for (_form, &(id, morph, cls, sty)) in compiler_lexicon {
-            lex_data.extend_from_slice(&id.to_le_bytes());
-            lex_data.extend_from_slice(&morph.to_le_bytes());
-            lex_data.extend_from_slice(&(cls as u32).to_le_bytes());
-            lex_data.extend_from_slice(&(sty as u32).to_le_bytes());
-            lex_data.extend_from_slice(&0u32.to_le_bytes());
-            lex_data.extend_from_slice(&0u32.to_le_bytes());
-            lex_data.extend_from_slice(&0u32.to_le_bytes());
-            lex_data.extend_from_slice(&0u32.to_le_bytes());
+        drop(all_entries);
+
+        // Plano das seções, na ordem histórica do arquivo. O tamanho é o
+        // número exato de bytes gravados; o shape reproduz a regra atual de
+        // cada seção, sem corrigir divergências nesta fase.
+        let mut plan: Vec<SectionPlan> = Vec::with_capacity(24);
+        let mut push_plan = |name: &'static str, kind: SectionKind, size: u64, shape: Vec<u64>| {
+            plan.push(SectionPlan { name, kind, size, shape, offset: 0 });
+        };
+
+        // lexicon.forms: 30 bytes por entrada, shape [n, 8].
+        push_plan(
+            "lexicon.forms",
+            SectionKind::LexiconForms,
+            Self::checked_size(compiler_lexicon.len() as u64, 30, "lexicon.forms")?,
+            vec![compiler_lexicon.len() as u64, 8],
+        );
+        // lexicon.roots: grava todas as raízes, shape conta só as não vazias.
+        push_plan(
+            "lexicon.roots",
+            SectionKind::LexiconRoots,
+            Self::checked_size(compiler_roots.len() as u64, 4, "lexicon.roots")?,
+            vec![compiler_roots.iter().filter(|r| !r.is_empty()).count() as u64],
+        );
+        push_plan(
+            "graph.data",
+            SectionKind::Graph,
+            Self::checked_size(self.graph.len() as u64, 8, "graph.data")?,
+            vec![self.graph.len() as u64, 2],
+        );
+        push_plan(
+            "lex_to_class.data",
+            SectionKind::LexToClass,
+            Self::checked_size(self.lex_to_class.len() as u64, 8, "lex_to_class.data")?,
+            vec![self.lex_to_class.len() as u64, 2],
+        );
+
+        // T2/T3: shape genérico por colunas. Em t2.class.data o registro tem
+        // 16 bytes e o shape usa 5 colunas, divergência preservada.
+        let t2_head_size = Self::flat_size(Self::nested_records(&self.agreement)?, 24, "t2.head.data")?;
+        push_plan("t2.head.data", SectionKind::T2Head, t2_head_size, Self::shape_for_size(t2_head_size, 6));
+        let t2_gparent_size = Self::flat_size(Self::nested_records(&self.agreement_gparent)?, 24, "t2.gparent.data")?;
+        push_plan("t2.gparent.data", SectionKind::T2Gparent, t2_gparent_size, Self::shape_for_size(t2_gparent_size, 6));
+        let t2_class_size = Self::flat_size(Self::nested_records(&self.agreement_class)?, 16, "t2.class.data")?;
+        push_plan("t2.class.data", SectionKind::T2Class, t2_class_size, Self::shape_for_size(t2_class_size, 5));
+        let t3_exact_size = Self::flat_size(Self::nested_records(&self.lexicon)?, 20, "t3.exact.data")?;
+        push_plan("t3.exact.data", SectionKind::T3Exact, t3_exact_size, Self::shape_for_size(t3_exact_size, 5));
+        let t3_css_size = Self::flat_size(Self::nested_records(&self.lexicon_cls_syn_style)?, 20, "t3.css.data")?;
+        push_plan("t3.css.data", SectionKind::T3Css, t3_css_size, Self::shape_for_size(t3_css_size, 5));
+        let t3_cs_size = Self::flat_size(Self::nested_records(&self.lexicon_cls_syn)?, 16, "t3.cs.data")?;
+        push_plan("t3.cs.data", SectionKind::T3Cs, t3_cs_size, Self::shape_for_size(t3_cs_size, 4));
+        let t3_cst_size = Self::flat_size(Self::nested_records(&self.lexicon_cls_style)?, 16, "t3.cst.data")?;
+        push_plan("t3.cst.data", SectionKind::T3Cst, t3_cst_size, Self::shape_for_size(t3_cst_size, 4));
+        let t3_class_size = Self::flat_size(Self::nested_records(&self.lexicon_class)?, 12, "t3.class.data")?;
+        push_plan("t3.class.data", SectionKind::T3Class, t3_class_size, Self::shape_for_size(t3_class_size, 3));
+
+        // CUBO hierárquico.
+        for (name, kind, cube) in [
+            ("cubo.clause.blob", SectionKind::CuboClause, &self.hier.clause),
+            ("cubo.sentence.blob", SectionKind::CuboSentence, &self.hier.sentence),
+            ("cubo.paragraph.blob", SectionKind::CuboParagraph, &self.hier.paragraph),
+            ("cubo.text.blob", SectionKind::CuboText, &self.hier.text),
+        ] {
+            let size = Self::cubo_blob_size(cube)?;
+            push_plan(name, kind, size, Self::shape_for_size(size, 1));
         }
-        sections.push(("lexicon.forms", lex_data));
 
-        // Roots
-        let mut roots_data = Vec::new();
-        for root in compiler_roots {
-            let id = compiler_lexicon.get(root).map(|v| v.0).unwrap_or(0);
-            roots_data.extend_from_slice(&id.to_le_bytes());
-        }
-        sections.push(("lexicon.roots", roots_data));
-
-        // GRAPH
-        let mut graph_data = Vec::new();
-        for (&lex_id, &sig) in &self.graph {
-            graph_data.extend_from_slice(&lex_id.to_le_bytes());
-            graph_data.extend_from_slice(&sig.to_le_bytes());
-        }
-        sections.push(("graph.data", graph_data));
-
-        // lex_to_class
-        let mut ltc_data = Vec::new();
-        for (&lex_id, &cls) in &self.lex_to_class {
-            ltc_data.extend_from_slice(&lex_id.to_le_bytes());
-            ltc_data.extend_from_slice(&(cls as u32).to_le_bytes());
-        }
-        sections.push(("lex_to_class.data", ltc_data));
-
-        // T2 head
-        sections.push(("t2.head.data", Self::serialize_t2_flat(&self.agreement, &self.agreement_totals)));
-        // T2 gparent
-        sections.push(("t2.gparent.data", Self::serialize_t2_flat(&self.agreement_gparent, &self.agreement_gparent_totals)));
-        // T2 class
-        sections.push(("t2.class.data", Self::serialize_t2_class_flat(&self.agreement_class, &self.agreement_class_totals)));
-
-        // T3 exact
-        sections.push(("t3.exact.data", Self::serialize_t3_flat(&self.lexicon, &self.lexicon_totals)));
-        // T3 CSS
-        sections.push(("t3.css.data", Self::serialize_t3_css_flat(&self.lexicon_cls_syn_style, &self.lexicon_cls_syn_style_totals)));
-        // T3 CS
-        sections.push(("t3.cs.data", Self::serialize_t3_cs_flat(&self.lexicon_cls_syn, &self.lexicon_cls_syn_totals)));
-        // T3 CST
-        sections.push(("t3.cst.data", Self::serialize_t3_cst_flat(&self.lexicon_cls_style, &self.lexicon_cls_style_totals)));
-        // T3 class
-        sections.push(("t3.class.data", Self::serialize_t3_class_flat(&self.lexicon_class, &self.lexicon_class_totals)));
-
-        // CUBO blobs
-        sections.push(("cubo.clause.blob", Self::serialize_cubo_blob(&self.hier.clause)));
-        sections.push(("cubo.sentence.blob", Self::serialize_cubo_blob(&self.hier.sentence)));
-        sections.push(("cubo.paragraph.blob", Self::serialize_cubo_blob(&self.hier.paragraph)));
-        sections.push(("cubo.text.blob", Self::serialize_cubo_blob(&self.hier.text)));
-
-        // Fatorado (Fase 2): 3 visões persistidas como blobs independentes.
-        if let Some(f) = self.factored.as_ref() {
-            if f.views.len() >= 3 {
-                sections.push(("factored.lex.blob", Self::serialize_cubo_blob(&f.views[0])));
-                sections.push(("factored.cls.blob", Self::serialize_cubo_blob(&f.views[1])));
-                sections.push(("factored.mix.blob", Self::serialize_cubo_blob(&f.views[2])));
+        // Fatorado materializado serializa as visões. Fatorado pendente copia
+        // os bytes crus do mmap, com o shape original, sem materializar.
+        // Visão ausente no pendente grava o blob de uma visão vazia, para as
+        // três seções continuarem existindo.
+        const FACTORED_NAMES: [&str; 3] = ["factored.lex.blob", "factored.cls.blob", "factored.mix.blob"];
+        const FACTORED_ORDERS: [usize; 3] = [4, 9, 4];
+        if let Some(f) = self.factored.as_ref().filter(|f| f.views.len() >= 3) {
+            for index in 0..3 {
+                let size = Self::cubo_blob_size(&f.views[index])?;
+                push_plan(FACTORED_NAMES[index], SectionKind::FactoredView(index), size, Self::shape_for_size(size, 1));
+            }
+        } else if let Some(deferred) = self.factored_deferred.as_ref() {
+            for index in 0..3 {
+                match &deferred.views[index] {
+                    Some(blob) => {
+                        if blob.range.start > blob.range.end || blob.range.end > deferred.mmap.len() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                format!("faixa da visão fatorada {} fora do arquivo mapeado", FACTORED_NAMES[index]),
+                            ));
+                        }
+                        let size = (blob.range.end - blob.range.start) as u64;
+                        push_plan(FACTORED_NAMES[index], SectionKind::DeferredView(index), size, blob.shape.clone());
+                    }
+                    None => {
+                        let size = Self::empty_cubo_blob_size(FACTORED_ORDERS[index]);
+                        push_plan(FACTORED_NAMES[index], SectionKind::EmptyFactoredView(index), size, Self::shape_for_size(size, 1));
+                    }
+                }
             }
         }
 
-        // SNN weights (se disponível)
-        let _has_snn = self.snn.is_some();
-        if let Some(ref snn) = self.snn {
-            // snn.synapses_ih: flat [n_input * n_hidden]
-            let ih_flat = snn.flat_ih();
-            let _n_input = snn.input_neurons.len();
-            let _n_hidden = snn.hidden_neurons.len();
-            let mut ih_data = Vec::with_capacity(ih_flat.len() * 4);
-            for v in &ih_flat { ih_data.extend_from_slice(&v.to_le_bytes()); }
-            sections.push(("snn.synapses_ih", ih_data));
-
-            // snn.synapses_ho: flat [n_hidden * n_output]
-            let ho_flat = snn.flat_ho();
-            let _n_out = snn.output_neurons.len();
-            let mut ho_data = Vec::with_capacity(ho_flat.len() * 4);
-            for v in &ho_flat { ho_data.extend_from_slice(&v.to_le_bytes()); }
-            sections.push(("snn.synapses_ho", ho_data));
-
-            // snn.output_labels: [n_output]
-            let labels_flat = snn.flat_labels();
-            let mut labels_data = Vec::with_capacity(labels_flat.len() * 4);
-            for v in &labels_flat { labels_data.extend_from_slice(&v.to_le_bytes()); }
-            sections.push(("snn.output_labels", labels_data));
+        // SNN: tamanho somado das linhas, shape pelas contagens de neurônios,
+        // como no formato atual.
+        if let Some(snn) = self.snn.as_ref() {
+            let ih_values = Self::row_values(&snn.synapses_ih)?;
+            let ih_size = Self::checked_size(ih_values, 4, "snn.synapses_ih")?;
+            push_plan(
+                "snn.synapses_ih",
+                SectionKind::SnnIh,
+                ih_size,
+                vec![snn.input_neurons.len() as u64, snn.hidden_neurons.len() as u64],
+            );
+            let ho_values = Self::row_values(&snn.synapses_ho)?;
+            let ho_size = Self::checked_size(ho_values, 4, "snn.synapses_ho")?;
+            push_plan(
+                "snn.synapses_ho",
+                SectionKind::SnnHo,
+                ho_size,
+                vec![snn.hidden_neurons.len() as u64, snn.output_neurons.len() as u64],
+            );
+            let labels_size = Self::checked_size(snn.output_labels.len() as u64, 4, "snn.output_labels")?;
+            push_plan(
+                "snn.output_labels",
+                SectionKind::SnnLabels,
+                labels_size,
+                vec![snn.output_neurons.len() as u64],
+            );
         }
 
-        // ─── 2. Compute offsets and shapes ───
-        // Alinhar cada seção a 4 bytes (F32). Sem isso, um blob com
-        // comprimento % 4 != 0 desalinhava todos os tensores seguintes e
-        // from_raw_parts abortava no load (UB). O pad é 0..3 bytes zeros.
+        // Deslocamentos alinhados a 4 bytes dentro da área de dados.
         let mut data_off: u64 = 0;
-        let _paddings: Vec<u64> = Vec::with_capacity(sections.len());
-        let mut tensor_infos = Vec::new();
-        let n_lex = compiler_lexicon.len() as u64;
-        let n_roots = compiler_roots.iter().filter(|r| !r.is_empty()).count() as u64;
-        let n_graph = self.graph.len() as u64;
-        let n_ltc = self.lex_to_class.len() as u64;
-        let n_tensors = sections.len() as u64;
-
-        for (i, (name, data)) in sections.iter().enumerate() {
-            data_off = (data_off + 3) & !3;
-            let pad_before: u64 = if i == 0 { 0 } else { 0 };
-            let _ = pad_before;
-            let start = data_off;
-            let numel = data.len() / 4;
-            let n_dims = match *name {
-                "lexicon.forms" => vec![n_lex, 8],
-                "lexicon.roots" => vec![n_roots],
-                "graph.data" => vec![n_graph, 2],
-                "lex_to_class.data" => vec![n_ltc, 2],
-                "snn.synapses_ih" => {
-                    if let Some(ref snn) = self.snn {
-                        vec![snn.input_neurons.len() as u64, snn.hidden_neurons.len() as u64]
-                    } else { vec![numel as u64] }
-                }
-                "snn.synapses_ho" => {
-                    if let Some(ref snn) = self.snn {
-                        vec![snn.hidden_neurons.len() as u64, snn.output_neurons.len() as u64]
-                    } else { vec![numel as u64] }
-                }
-                "snn.output_labels" => {
-                    if let Some(ref snn) = self.snn {
-                        vec![snn.output_neurons.len() as u64]
-                    } else { vec![numel as u64] }
-                }
-                _ => {
-                    let count = numel as u64;
-                    let cols: u64 = match *name {
-                        "t2.head.data" | "t2.gparent.data" => 6,
-                        "t2.class.data" | "t3.exact.data" | "t3.css.data" => 5,
-                        "t3.cs.data" | "t3.cst.data" => 4,
-                        "t3.class.data" => 3,
-                        _ => 1,
-                    };
-                    if cols > 1 && count > 0 { vec![count / cols, cols] } else { vec![count] }
-                }
-            };
-            tensor_infos.push(GgufTensorInfo {
-                name: name.to_string(),
-                n_dims: n_dims.len() as u32,
-                shape: n_dims,
-                quant_type: QuantType::F32,
-                offset: start,
-            });
-            data_off = start + data.len() as u64;
+        for section in &mut plan {
+            data_off = data_off
+                .checked_add(3)
+                .map(|v| v & !3)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "deslocamento de seção excede u64"))?;
+            section.offset = data_off;
+            data_off = data_off.checked_add(section.size).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "tamanho total das seções excede u64")
+            })?;
         }
 
-        // ─── 3. Build KV metadata ───
         let kv = vec![
             GgufKv { key: "general.architecture".into(), value: GgufValue::String("amadeus".into()) },
             GgufKv { key: "amadeus.format_version".into(), value: GgufValue::U32(FORMAT_VERSION) },
-            GgufKv { key: "amadeus.syntax_order".into(), value: GgufValue::U32(self.syntax_order as u32) },
+            GgufKv { key: "amadeus.syntax_order".into(), value: GgufValue::U32(syntax_order) },
             GgufKv { key: "amadeus.temperature".into(), value: GgufValue::F32(self.temperature) },
             GgufKv { key: "amadeus.exploration_rate".into(), value: GgufValue::F32(self.exploration_rate) },
             GgufKv { key: "amadeus.graph_alpha".into(), value: GgufValue::F32(self.graph_alpha) },
@@ -2212,35 +2387,215 @@ impl TripleGrammar {
             GgufKv { key: "amadeus.lexicon.forms".into(), value: GgufValue::String(forms.join("\n")) },
             GgufKv { key: "amadeus.lexicon.all".into(), value: GgufValue::String(forms_all) },
         ];
+        let tensor_infos: Vec<GgufTensorInfo> = plan
+            .iter()
+            .map(|section| GgufTensorInfo {
+                name: section.name.to_string(),
+                n_dims: section.shape.len() as u32,
+                shape: section.shape.clone(),
+                quant_type: QuantType::F32,
+                offset: section.offset,
+            })
+            .collect();
+        let mut header_writer = GgufWriter::new();
+        header_writer.write_header(3, plan.len() as u64, kv.len() as u64, &kv, &tensor_infos);
+        let header = header_writer.finish();
+        drop(kv);
+        drop(tensor_infos);
 
-        // ─── 4. Write header + data (4-byte aligned sections) ───
-        let mut w = GgufWriter::new();
-        w.write_header(3, n_tensors, kv.len() as u64, &kv, &tensor_infos);
-
-        // Espelha o alinhamento de offsets: pad até múltiplo de 4 antes
-        // de cada seção (a primeira não precisa; as demais começam
-        // alinhadas por construção, mas custo zero de segurança).
-        let mut cur: u64 = 0;
-        for (_name, data) in &sections {
-            let aligned = (cur + 3) & !3;
-            if aligned > cur {
-                w.write_raw(&vec![0u8; (aligned - cur) as usize]);
-                cur = aligned;
-            }
-            w.write_raw(data);
-            cur += data.len() as u64;
+        // Escrita atômica: temporário no mesmo diretório do destino real
+        // (symlink preservado), permissões do arquivo anterior mantidas,
+        // sync do arquivo, rename e sync do diretório.
+        let destination = resolve_save_destination(std::path::Path::new(path));
+        let file_name = destination.file_name().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "caminho de destino sem nome de arquivo")
+        })?.to_os_string();
+        let parent = match destination.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => std::path::PathBuf::from("."),
+        };
+        let previous_permissions = fs::metadata(&destination).ok().map(|m| m.permissions());
+        let (temp_path, temp_file) = create_temp_file(&parent, &file_name)?;
+        let mut guard = TempFileGuard { path: Some(temp_path.clone()) };
+        if let Some(permissions) = previous_permissions {
+            temp_file.set_permissions(permissions)?;
         }
 
-        let bytes = w.finish();
-        std::fs::write(path, &bytes)
+        let buffered = std::io::BufWriter::with_capacity(1 << 20, temp_file);
+        let mut writer = StreamWriter::new(buffered);
+        writer.write_bytes(&header)?;
+        drop(header);
+
+        let mut cur: u64 = 0;
+        for section in &plan {
+            let aligned = (cur + 3) & !3;
+            if aligned != section.offset {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("deslocamento planejado diverge na seção {}", section.name),
+                ));
+            }
+            if aligned > cur {
+                writer.write_bytes(&[0u8; 3][..(aligned - cur) as usize])?;
+                cur = aligned;
+            }
+            let before = writer.written();
+            self.write_section(&mut writer, section.kind, compiler_lexicon, compiler_roots)?;
+            writer.flush_scratch()?;
+            let written = writer.written() - before;
+            if written != section.size {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "seção {} gravou {} bytes, plano previa {}",
+                        section.name, written, section.size
+                    ),
+                ));
+            }
+            cur += section.size;
+        }
+
+        let buffered = writer.into_inner()?;
+        buffered.get_ref().sync_all()?;
+        drop(buffered);
+        fs::rename(&temp_path, &destination)?;
+        guard.disarm();
+        sync_parent_dir(&parent)
+    }
+
+    /// Serializa uma seção planejada direto no escritor.
+    fn write_section<W: std::io::Write>(
+        &self,
+        writer: &mut StreamWriter<W>,
+        kind: SectionKind,
+        compiler_lexicon: &HashMap<String, (u32, u16, u8, u16)>,
+        compiler_roots: &[String],
+    ) -> std::io::Result<()> {
+        match kind {
+            SectionKind::LexiconForms => {
+                for &(id, morph, cls, sty) in compiler_lexicon.values() {
+                    writer.stage_u32(id)?;
+                    writer.stage_u16(morph)?;
+                    writer.stage_u32(cls as u32)?;
+                    writer.stage_u32(sty as u32)?;
+                    writer.stage_u32(0)?;
+                    writer.stage_u32(0)?;
+                    writer.stage_u32(0)?;
+                    writer.stage_u32(0)?;
+                }
+            }
+            SectionKind::LexiconRoots => {
+                for root in compiler_roots {
+                    let id = compiler_lexicon.get(root).map(|v| v.0).unwrap_or(0);
+                    writer.stage_u32(id)?;
+                }
+            }
+            SectionKind::Graph => {
+                for (&lex_id, &sig) in &self.graph {
+                    writer.stage_u32(lex_id)?;
+                    writer.stage_u32(sig)?;
+                }
+            }
+            SectionKind::LexToClass => {
+                for (&lex_id, &cls) in &self.lex_to_class {
+                    writer.stage_u32(lex_id)?;
+                    writer.stage_u32(cls as u32)?;
+                }
+            }
+            SectionKind::T2Head => Self::write_t2_flat(writer, &self.agreement)?,
+            SectionKind::T2Gparent => Self::write_t2_flat(writer, &self.agreement_gparent)?,
+            SectionKind::T2Class => Self::write_t2_class_flat(writer, &self.agreement_class)?,
+            SectionKind::T3Exact => Self::write_t3_flat(writer, &self.lexicon)?,
+            SectionKind::T3Css => Self::write_t3_css_flat(writer, &self.lexicon_cls_syn_style)?,
+            SectionKind::T3Cs => Self::write_t3_cs_flat(writer, &self.lexicon_cls_syn)?,
+            SectionKind::T3Cst => Self::write_t3_cst_flat(writer, &self.lexicon_cls_style)?,
+            SectionKind::T3Class => Self::write_t3_class_flat(writer, &self.lexicon_class)?,
+            SectionKind::CuboClause => Self::write_cubo_blob(writer, &self.hier.clause)?,
+            SectionKind::CuboSentence => Self::write_cubo_blob(writer, &self.hier.sentence)?,
+            SectionKind::CuboParagraph => Self::write_cubo_blob(writer, &self.hier.paragraph)?,
+            SectionKind::CuboText => Self::write_cubo_blob(writer, &self.hier.text)?,
+            SectionKind::FactoredView(index) => {
+                let factored = self.factored.as_ref().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "fatorado materializado ausente")
+                })?;
+                let cube = factored.views.get(index).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "visão fatorada ausente")
+                })?;
+                Self::write_cubo_blob(writer, cube)?;
+            }
+            SectionKind::DeferredView(index) => {
+                let deferred = self.factored_deferred.as_ref().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "fatorado pendente ausente")
+                })?;
+                let blob = deferred.views[index].as_ref().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "visão fatorada pendente ausente")
+                })?;
+                let raw = deferred.mmap.get(blob.range.clone()).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "faixa fatorada fora do arquivo mapeado")
+                })?;
+                writer.write_bytes(raw)?;
+            }
+            SectionKind::EmptyFactoredView(index) => {
+                const FACTORED_ORDERS: [usize; 3] = [4, 9, 4];
+                Self::write_empty_cubo_blob(writer, FACTORED_ORDERS[index])?;
+            }
+            SectionKind::SnnIh => {
+                let snn = self.snn.as_ref().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "SNN ausente")
+                })?;
+                for row in &snn.synapses_ih {
+                    for &value in row {
+                        writer.stage_f32(value)?;
+                    }
+                }
+            }
+            SectionKind::SnnHo => {
+                let snn = self.snn.as_ref().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "SNN ausente")
+                })?;
+                for row in &snn.synapses_ho {
+                    for &value in row {
+                        writer.stage_f32(value)?;
+                    }
+                }
+            }
+            SectionKind::SnnLabels => {
+                let snn = self.snn.as_ref().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "SNN ausente")
+                })?;
+                for &label in &snn.output_labels {
+                    writer.stage_f32(label as f32)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Load grammar from GGUF format.
+    ///
+    /// O arquivo é mapeado com mmap, sem leitura inteira para RAM. Tudo é
+    /// carregado de imediato, exceto o fatorado: quando a faixa de
+    /// `factored.lex.blob` é válida, as visões ficam pendentes no mmap e só
+    /// são parseadas em `ensure_factored`.
     pub fn load_gguf(&mut self, path: &str) -> std::io::Result<()> {
         use crate::quant::gguf::{parse_header, GgufValue};
 
-        let data = std::fs::read(path)?;
-        let header = parse_header(&data).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.len() == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "arquivo GGUF vazio",
+            ));
+        }
+        // SAFETY: o mapeamento é somente leitura e as faixas de tensor são
+        // validadas contra o comprimento mapeado antes de qualquer leitura.
+        // Se o arquivo for substituído por rename, o mmap segue no inode
+        // antigo, que é exatamente a consistência que o fatorado pendente
+        // precisa. Truncar o mesmo inode durante o uso continua fora do
+        // contrato, como em qualquer mmap de modelo.
+        let mmap = unsafe { memmap2::Mmap::map(&file)? };
+        drop(file);
+        let header = parse_header(&mmap).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         // Verify architecture
         let arch = header.kv_pairs.iter().find(|kv| kv.key == "general.architecture")
@@ -2336,18 +2691,25 @@ impl TripleGrammar {
         let tensor_map: std::collections::HashMap<&str, &crate::quant::gguf::GgufTensorInfo> = header
             .tensor_infos.iter().map(|t| (t.name.as_str(), t)).collect();
 
+        // Faixa validada de um tensor, com aritmética verificada. Shape
+        // absurdo ou faixa fora do arquivo devolvem None.
+        let tensor_range = |name: &str| -> Option<(std::ops::Range<usize>, Vec<u64>)> {
+            let info = tensor_map.get(name)?;
+            match gguf_tensor_range(header.data_offset, info, mmap.len()) {
+                Some(range) => Some((range, info.shape.clone())),
+                None => {
+                    eprintln!(
+                        "  WARN: tensor '{}' com shape {:?} e offset {} fora do arquivo de {} bytes",
+                        name, info.shape, info.offset, mmap.len()
+                    );
+                    None
+                }
+            }
+        };
         // Helper: read raw tensor bytes
         let read_tensor = |name: &str| -> Option<&[u8]> {
-            let info = tensor_map.get(name)?;
-            let start = header.data_offset as usize + info.offset as usize;
-            let numel: usize = info.shape.iter().map(|&d| d as usize).product();
-            let byte_size = numel * 4;
-            let end = start + byte_size;
-            if end > data.len() {
-                eprintln!("  WARN: tensor '{}' end {} > file {}", name, end, data.len());
-                return None;
-            }
-            Some(&data[start..end])
+            let (range, _shape) = tensor_range(name)?;
+            mmap.get(range)
         };
 
         // Load GRAPH
@@ -2434,23 +2796,24 @@ impl TripleGrammar {
             Self::read_cubo_blob(raw, &mut self.hier.text);
         }
 
-        // Fatorado (Fase 2): reconstrói as 3 visões se persistidas.
-        if read_tensor("factored.lex.blob").is_some() {
-            let mut f = crate::amadeus_m::factored::FactoredCube::new();
-            if let Some(raw) = read_tensor("factored.lex.blob") {
-                Self::read_cubo_blob(raw, &mut f.views[0]);
-            }
-            if let Some(raw) = read_tensor("factored.cls.blob") {
-                Self::read_cubo_blob(raw, &mut f.views[1]);
-            }
-            if let Some(raw) = read_tensor("factored.mix.blob") {
-                Self::read_cubo_blob(raw, &mut f.views[2]);
-            }
-            // restaura máscaras/pesos padrão (mesmos do treino)
-            self.factored = Some(f);
-        } else {
-            self.factored = None;
-        }
+        // Fatorado (Fase 2): fica pendente no mmap. A visão lex decide a
+        // existência do fatorado; cls e mix ausentes ou inválidas viram
+        // None dentro do pendente e materializam vazias no primeiro uso.
+        // Sem lex válida, não há fatorado nem pendente.
+        let lex_range = tensor_range("factored.lex.blob");
+        let factored_ranges: [Option<(std::ops::Range<usize>, Vec<u64>)>; 3] =
+            if lex_range.is_some() {
+                [
+                    lex_range,
+                    tensor_range("factored.cls.blob"),
+                    tensor_range("factored.mix.blob"),
+                ]
+            } else {
+                [None, None, None]
+            };
+        let has_deferred_factored = factored_ranges[0].is_some();
+        self.factored = None;
+        self.factored_deferred = None;
 
         // Um GGUF com spill guarda no blob apenas os contextos recentes; os
         // já descarregados estão no diretório de shards. Se o chamador passou
@@ -2521,10 +2884,38 @@ impl TripleGrammar {
             let labels = SpikingNetwork::from_flat_labels(&labels_f32);
             let n_out = labels.len();
 
-            // Determinar dimensões dos tensores
-            let ih_info = tensor_map.get("snn.synapses_ih").unwrap();
-            let n_input = ih_info.shape[0] as usize;
-            let n_hidden = ih_info.shape[1] as usize;
+            // Determinar dimensões dos tensores. Shape com menos de duas
+            // dimensões, dimensão que não cabe em usize ou dimensão maior
+            // que os dados presentes é arquivo malformado: pula a SNN em
+            // vez de panicar ou alocar sem bound.
+            let ih_shape = tensor_map
+                .get("snn.synapses_ih")
+                .map(|info| info.shape.clone())
+                .unwrap_or_default();
+            let dims = match (ih_shape.first(), ih_shape.get(1)) {
+                (Some(&input), Some(&hidden)) => {
+                    match (usize::try_from(input), usize::try_from(hidden)) {
+                        (Ok(input), Ok(hidden)) => Some((input, hidden)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let Some((n_input, n_hidden)) = dims.filter(|&(input, hidden)| {
+                hidden > 0
+                    && n_out > 0
+                    && input <= raw_ih.len() / 4
+                    && hidden <= (raw_ih.len() / 4).max(raw_ho.len() / 4)
+                    && input
+                        .checked_mul(hidden)
+                        .is_some_and(|values| values <= raw_ih.len() / 4)
+            }) else {
+                eprintln!(
+                    "  WARN: shape da SNN inválido {:?}; SNN não carregada",
+                    ih_shape
+                );
+                return Self::finish_load(self, mmap, factored_ranges, has_deferred_factored);
+            };
 
             let ih_f32 = bytes_to_f32(raw_ih);
             let ho_f32 = bytes_to_f32(raw_ho);
@@ -2546,165 +2937,316 @@ impl TripleGrammar {
             self.snn_enc = Some(crate::amadeus_m::snn::MorphEncoding::new());
         }
 
+        // O mmap muda de dono para o fatorado pendente. Os fechamentos de
+        // leitura e o mapa de tensores saem de cena antes da transferência.
+        let _ = read_tensor;
+        let _ = tensor_range;
+        drop(tensor_map);
+        drop(header);
+        Self::finish_load(self, mmap, factored_ranges, has_deferred_factored)
+    }
+
+
+    /// Entrega o mmap ao fatorado pendente, quando a visão lex era válida.
+    fn finish_load(
+        grammar: &mut TripleGrammar,
+        mmap: memmap2::Mmap,
+        factored_ranges: [Option<(std::ops::Range<usize>, Vec<u64>)>; 3],
+        has_deferred_factored: bool,
+    ) -> std::io::Result<()> {
+        if has_deferred_factored {
+            let views = factored_ranges.map(|entry| {
+                entry.map(|(range, shape)| crate::amadeus_m::factored::DeferredBlob { range, shape })
+            });
+            grammar.factored = None;
+            grammar.factored_deferred = Some(crate::amadeus_m::factored::DeferredFactored { mmap, views });
+        } else {
+            grammar.factored = None;
+            grammar.factored_deferred = None;
+        }
+        Ok(())
+    }
+    // ─── GGUF flat serialization helpers ───
+
+    fn invalid_data(message: impl Into<String>) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, message.into())
+    }
+
+    /// Multiplicação de tamanho com erro controlado em vez de overflow.
+    fn checked_size(count: u64, record_bytes: u64, section: &str) -> std::io::Result<u64> {
+        count
+            .checked_mul(record_bytes)
+            .ok_or_else(|| Self::invalid_data(format!("tamanho da seção {section} excede u64")))
+    }
+
+    fn flat_size(records: u64, record_bytes: u64, section: &str) -> std::io::Result<u64> {
+        Self::checked_size(records, record_bytes, section)
+    }
+
+    /// Total de registros de um mapa aninhado, com soma verificada.
+    fn nested_records<K, IK, IV>(map: &HashMap<K, HashMap<IK, IV>>) -> std::io::Result<u64> {
+        map.values().try_fold(0u64, |acc, nexts| {
+            acc.checked_add(nexts.len() as u64)
+                .ok_or_else(|| Self::invalid_data("contagem de registros excede u64"))
+        })
+    }
+
+    /// Total de valores nas linhas da SNN, com soma verificada.
+    fn row_values(rows: &[Vec<f32>]) -> std::io::Result<u64> {
+        rows.iter().try_fold(0u64, |acc, row| {
+            acc.checked_add(row.len() as u64)
+                .ok_or_else(|| Self::invalid_data("contagem de pesos da SNN excede u64"))
+        })
+    }
+
+    /// Shape genérico atual: numel é tamanho dividido por 4, com colunas
+    /// fixas quando há registros.
+    fn shape_for_size(size: u64, cols: u64) -> Vec<u64> {
+        let numel = size / 4;
+        if cols > 1 && numel > 0 {
+            vec![numel / cols, cols]
+        } else {
+            vec![numel]
+        }
+    }
+
+    fn count_u32(count: usize, what: &str) -> std::io::Result<u32> {
+        u32::try_from(count)
+            .map_err(|_| Self::invalid_data(format!("contagem de {what} excede u32")))
+    }
+
+    fn write_t2_flat<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        map: &HashMap<(u16, u16, u8), HashMap<(u16, u16), f32>>,
+    ) -> std::io::Result<()> {
+        for (&(m1, s1, c), nexts) in map {
+            for (&(m2, s2), &v) in nexts {
+                writer.stage_u32(m1 as u32)?;
+                writer.stage_u32(s1 as u32)?;
+                writer.stage_u32(c as u32)?;
+                writer.stage_u32(m2 as u32)?;
+                writer.stage_u32(s2 as u32)?;
+                writer.stage_f32(v)?;
+            }
+        }
         Ok(())
     }
 
-    // ─── GGUF flat serialization helpers ───
-
-    fn serialize_t2_flat(map: &HashMap<(u16, u16, u8), HashMap<(u16, u16), f32>>, totals: &HashMap<(u16, u16, u8), f32>) -> Vec<u8> {
-        let mut buf = Vec::new();
-        for (&(m1, s1, c), nexts) in map {
-            let _total = totals.get(&(m1, s1, c)).copied().unwrap_or(0.0);
-            for (&(m2, s2), &v) in nexts {
-                buf.extend_from_slice(&(m1 as u32).to_le_bytes());
-                buf.extend_from_slice(&(s1 as u32).to_le_bytes());
-                buf.extend_from_slice(&(c as u32).to_le_bytes());
-                buf.extend_from_slice(&(m2 as u32).to_le_bytes());
-                buf.extend_from_slice(&(s2 as u32).to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        buf
-    }
-
-    fn serialize_t2_class_flat(map: &HashMap<u8, HashMap<(u16, u16), f32>>, totals: &HashMap<u8, f32>) -> Vec<u8> {
-        let mut buf = Vec::new();
+    fn write_t2_class_flat<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        map: &HashMap<u8, HashMap<(u16, u16), f32>>,
+    ) -> std::io::Result<()> {
         for (&c, nexts) in map {
-            let _total = totals.get(&c).copied().unwrap_or(0.0);
             for (&(m2, s2), &v) in nexts {
-                buf.extend_from_slice(&(c as u32).to_le_bytes());
-                buf.extend_from_slice(&(m2 as u32).to_le_bytes());
-                buf.extend_from_slice(&(s2 as u32).to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
+                writer.stage_u32(c as u32)?;
+                writer.stage_u32(m2 as u32)?;
+                writer.stage_u32(s2 as u32)?;
+                writer.stage_f32(v)?;
             }
         }
-        buf
+        Ok(())
     }
 
-    fn serialize_t3_flat(map: &HashMap<(u16, u8, u16), HashMap<u32, f32>>, totals: &HashMap<(u16, u8, u16), f32>) -> Vec<u8> {
-        let mut buf = Vec::new();
+    fn write_t3_flat<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        map: &HashMap<(u16, u8, u16), HashMap<u32, f32>>,
+    ) -> std::io::Result<()> {
         for (&(m, sf, st), nexts) in map {
-            let _total = totals.get(&(m, sf, st)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
-                buf.extend_from_slice(&(m as u32).to_le_bytes());
-                buf.extend_from_slice(&(sf as u32).to_le_bytes());
-                buf.extend_from_slice(&(st as u32).to_le_bytes());
-                buf.extend_from_slice(&id.to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
+                writer.stage_u32(m as u32)?;
+                writer.stage_u32(sf as u32)?;
+                writer.stage_u32(st as u32)?;
+                writer.stage_u32(id)?;
+                writer.stage_f32(v)?;
             }
         }
-        buf
+        Ok(())
     }
 
-    fn serialize_t3_css_flat(map: &HashMap<(u8, u8, u16), HashMap<u32, f32>>, totals: &HashMap<(u8, u8, u16), f32>) -> Vec<u8> {
-        let mut buf = Vec::new();
+    fn write_t3_css_flat<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        map: &HashMap<(u8, u8, u16), HashMap<u32, f32>>,
+    ) -> std::io::Result<()> {
         for (&(c, sf, st), nexts) in map {
-            let _total = totals.get(&(c, sf, st)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
-                buf.extend_from_slice(&(c as u32).to_le_bytes());
-                buf.extend_from_slice(&(sf as u32).to_le_bytes());
-                buf.extend_from_slice(&(st as u32).to_le_bytes());
-                buf.extend_from_slice(&id.to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
+                writer.stage_u32(c as u32)?;
+                writer.stage_u32(sf as u32)?;
+                writer.stage_u32(st as u32)?;
+                writer.stage_u32(id)?;
+                writer.stage_f32(v)?;
             }
         }
-        buf
+        Ok(())
     }
 
-    fn serialize_t3_cs_flat(map: &HashMap<(u8, u8), HashMap<u32, f32>>, totals: &HashMap<(u8, u8), f32>) -> Vec<u8> {
-        let mut buf = Vec::new();
+    fn write_t3_cs_flat<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        map: &HashMap<(u8, u8), HashMap<u32, f32>>,
+    ) -> std::io::Result<()> {
         for (&(c, sf), nexts) in map {
-            let _total = totals.get(&(c, sf)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
-                buf.extend_from_slice(&(c as u32).to_le_bytes());
-                buf.extend_from_slice(&(sf as u32).to_le_bytes());
-                buf.extend_from_slice(&id.to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
+                writer.stage_u32(c as u32)?;
+                writer.stage_u32(sf as u32)?;
+                writer.stage_u32(id)?;
+                writer.stage_f32(v)?;
             }
         }
-        buf
+        Ok(())
     }
 
-    fn serialize_t3_cst_flat(map: &HashMap<(u8, u16), HashMap<u32, f32>>, totals: &HashMap<(u8, u16), f32>) -> Vec<u8> {
-        let mut buf = Vec::new();
+    fn write_t3_cst_flat<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        map: &HashMap<(u8, u16), HashMap<u32, f32>>,
+    ) -> std::io::Result<()> {
         for (&(c, st), nexts) in map {
-            let _total = totals.get(&(c, st)).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
-                buf.extend_from_slice(&(c as u32).to_le_bytes());
-                buf.extend_from_slice(&(st as u32).to_le_bytes());
-                buf.extend_from_slice(&id.to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
+                writer.stage_u32(c as u32)?;
+                writer.stage_u32(st as u32)?;
+                writer.stage_u32(id)?;
+                writer.stage_f32(v)?;
             }
         }
-        buf
+        Ok(())
     }
 
-    fn serialize_t3_class_flat(map: &HashMap<u8, HashMap<u32, f32>>, totals: &HashMap<u8, f32>) -> Vec<u8> {
-        let mut buf = Vec::new();
+    fn write_t3_class_flat<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        map: &HashMap<u8, HashMap<u32, f32>>,
+    ) -> std::io::Result<()> {
         for (&c, nexts) in map {
-            let _total = totals.get(&c).copied().unwrap_or(0.0);
             for (&id, &v) in nexts {
-                buf.extend_from_slice(&(c as u32).to_le_bytes());
-                buf.extend_from_slice(&id.to_le_bytes());
-                buf.extend_from_slice(&v.to_le_bytes());
+                writer.stage_u32(c as u32)?;
+                writer.stage_u32(id)?;
+                writer.stage_f32(v)?;
             }
         }
-        buf
+        Ok(())
     }
 
-    /// Serializa o CUBO.
+    /// Tamanho exato do blob do CUBO, validando as contagens u32 do formato.
     ///
-    /// Formato v2: a chave do contexto passou de `Vec<u128>` para `u64`
-    /// canônico (ver `compact.rs`), então o registro encolheu de
-    /// `ctx_len + n*16 + ...` para 8 bytes fixos. Isso corta o `cubo.clause.blob`
-    /// de 721 MB para pouco mais da metade.
-    fn serialize_cubo_blob(cube: &crate::amadeus_m::hypercube::HyperCube) -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&CUBO_BLOB_VERSION.to_le_bytes());
-        // `table` e `pending` são disjuntos: com spill, `train()` escreve em
-        // `pending` e `migrate_to_spill()` move a tabela para lá. Sem incluir
-        // `pending`, os contextos ainda não descarregados se perdem no save.
-        let n_ctx = cube.table.len() + cube.pending.len();
-        buf.extend_from_slice(&(n_ctx as u32).to_le_bytes());
-        for (ctx, nexts, total) in cube.table.iter().chain(cube.pending.iter()) {
-            buf.extend_from_slice(&ctx.to_le_bytes());
-            buf.extend_from_slice(&total.to_le_bytes());
-            buf.extend_from_slice(&(nexts.len() as u32).to_le_bytes());
-            for c in nexts {
-                buf.extend_from_slice(&c.lex.to_le_bytes());
-                buf.extend_from_slice(&c.count().to_le_bytes());
+    /// Formato v2: a chave do contexto é um `u64` canônico fixo (ver
+    /// `compact.rs`). `table` e `pending` são disjuntos: com spill, os
+    /// contextos ainda não descarregados ficam em `pending` e precisam
+    /// entrar no save.
+    fn cubo_blob_size(cube: &crate::amadeus_m::hypercube::HyperCube) -> std::io::Result<u64> {
+        let n_ctx = cube
+            .table
+            .len()
+            .checked_add(cube.pending.len())
+            .ok_or_else(|| Self::invalid_data("contagem de contextos excede usize"))?;
+        Self::count_u32(n_ctx, "contextos do CUBO")?;
+        Self::count_u32(cube.unigram.len(), "unigramas do CUBO")?;
+        Self::count_u32(cube.lambda.len(), "lambdas do CUBO")?;
+
+        // versão + n_contextos, depois unigramas, lambda e flag de bandas.
+        let mut size: u64 = 8 + 8 + 4 + 4;
+        for (_ctx, nexts, _total) in cube.table.iter().chain(cube.pending.iter()) {
+            Self::count_u32(nexts.len(), "candidatos de um contexto")?;
+            let record = 16u64
+                .checked_add(Self::checked_size(nexts.len() as u64, 8, "cubo.blob")?)
+                .ok_or_else(|| Self::invalid_data("tamanho de registro do CUBO excede u64"))?;
+            size = size
+                .checked_add(record)
+                .ok_or_else(|| Self::invalid_data("tamanho do blob do CUBO excede u64"))?;
+        }
+        size = size
+            .checked_add(Self::checked_size(cube.unigram.len() as u64, 8, "cubo.blob")?)
+            .ok_or_else(|| Self::invalid_data("tamanho do blob do CUBO excede u64"))?;
+        size = size
+            .checked_add(Self::checked_size(cube.lambda.len() as u64, 4, "cubo.blob")?)
+            .ok_or_else(|| Self::invalid_data("tamanho do blob do CUBO excede u64"))?;
+        if let Some(bands) = &cube.lambdas_by_band {
+            for band in bands {
+                size = size
+                    .checked_add(Self::checked_size(band.len() as u64, 4, "cubo.blob")?)
+                    .ok_or_else(|| Self::invalid_data("tamanho do blob do CUBO excede u64"))?;
             }
         }
-        buf.extend_from_slice(&(cube.unigram.len() as u32).to_le_bytes());
-        buf.extend_from_slice(&cube.total_lex.to_le_bytes());
-        for (&k, &v) in &cube.unigram {
-            buf.extend_from_slice(&k.to_le_bytes());
-            buf.extend_from_slice(&v.to_le_bytes());
+        Ok(size)
+    }
+
+    /// Serializa o CUBO direto no escritor, sem montar o blob em RAM.
+    fn write_cubo_blob<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        cube: &crate::amadeus_m::hypercube::HyperCube,
+    ) -> std::io::Result<()> {
+        writer.stage_u32(CUBO_BLOB_VERSION)?;
+        let n_ctx = cube
+            .table
+            .len()
+            .checked_add(cube.pending.len())
+            .ok_or_else(|| Self::invalid_data("contagem de contextos excede usize"))?;
+        writer.stage_u32(Self::count_u32(n_ctx, "contextos do CUBO")?)?;
+        for (ctx, nexts, total) in cube.table.iter().chain(cube.pending.iter()) {
+            writer.stage_u64(ctx)?;
+            writer.stage_f32(total)?;
+            writer.stage_u32(Self::count_u32(nexts.len(), "candidatos de um contexto")?)?;
+            for candidate in nexts {
+                writer.stage_u32(candidate.lex)?;
+                writer.stage_f32(candidate.count())?;
+            }
         }
-        buf.extend_from_slice(&(cube.lambda.len() as u32).to_le_bytes());
-        for &l in &cube.lambda { buf.extend_from_slice(&l.to_le_bytes()); }
+        writer.stage_u32(Self::count_u32(cube.unigram.len(), "unigramas do CUBO")?)?;
+        writer.stage_f32(cube.total_lex)?;
+        for (&k, &v) in &cube.unigram {
+            writer.stage_u32(k)?;
+            writer.stage_f32(v)?;
+        }
+        writer.stage_u32(Self::count_u32(cube.lambda.len(), "lambdas do CUBO")?)?;
+        for &lambda in &cube.lambda {
+            writer.stage_f32(lambda)?;
+        }
         // Bandas por contagem (opcional, após o lambda): blobs antigos
-        // terminam no lambda — o leitor só lê bandas se houver bytes.
-        // Flag u32: GGUF dimensiona por numel=len/4; 1 byte truncaria.
+        // terminam no lambda e o leitor só lê bandas se houver bytes.
+        // Flag u32: o GGUF dimensiona por numel igual a tamanho dividido
+        // por 4; um byte truncaria a seção.
         match &cube.lambdas_by_band {
             Some(bands) => {
-                buf.extend_from_slice(&1u32.to_le_bytes());
-                for b in bands {
-                    for &l in b { buf.extend_from_slice(&l.to_le_bytes()); }
+                writer.stage_u32(1)?;
+                for band in bands {
+                    for &lambda in band {
+                        writer.stage_f32(lambda)?;
+                    }
                 }
             }
-            None => { buf.extend_from_slice(&0u32.to_le_bytes()); }
+            None => writer.stage_u32(0)?,
         }
-        buf
+        Ok(())
+    }
+
+    /// Tamanho do blob de uma visão vazia da ordem dada.
+    fn empty_cubo_blob_size(order: usize) -> u64 {
+        24 + 4 * order as u64
+    }
+
+    /// Blob de uma visão vazia, igual ao de um `HyperCube` recém-criado:
+    /// sem contextos, sem unigramas, lambda padrão da ordem e sem bandas.
+    fn write_empty_cubo_blob<W: std::io::Write>(
+        writer: &mut StreamWriter<W>,
+        order: usize,
+    ) -> std::io::Result<()> {
+        writer.stage_u32(CUBO_BLOB_VERSION)?;
+        writer.stage_u32(0)?;
+        writer.stage_u32(0)?;
+        writer.stage_f32(0.0)?;
+        writer.stage_u32(Self::count_u32(order, "ordem da visão vazia")?)?;
+        let raw: Vec<f32> = (0..order).map(|i| 0.5_f32.powi(i as i32 + 1)).collect();
+        let sum: f32 = raw.iter().sum();
+        for lambda in raw {
+            writer.stage_f32(lambda / sum)?;
+        }
+        writer.stage_u32(0)
     }
 
     fn read_cubo_blob(raw: &[u8], cube: &mut crate::amadeus_m::hypercube::HyperCube) {
-        use crate::amadeus_m::ctx_table::Candidate;
-        let mut off = 0;
+        use crate::amadeus_m::ctx_table::{Candidate, CtxTable};
         cube.table.clear();
         cube.unigram.clear();
         cube.total_lex = 0.0;
 
+        // Blob curto ou versão errada: limpa tabela, unigramas e total, mas
+        // preserva lambda e bandas, como no comportamento anterior.
         if raw.len() < 8 { return; }
 
         // Versão do formato. v1 usava `Vec<u128>` como chave; v2 usa `u64`.
@@ -2716,30 +3258,68 @@ impl TripleGrammar {
             );
             return;
         }
-        off = 4;
 
-        let n_contexts = u32::from_le_bytes(raw[off..off+4].try_into().unwrap()) as usize;
-        off += 4;
+        let n_contexts = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
 
+        // Varredura prévia: replica exatamente a parada parcial do leitor
+        // anterior, inclusive a posição final quando um registro truncado
+        // interrompe a leitura, e mede a reserva exata da tabela. A arena
+        // soma a faixa de cada registro inserido, incluindo faixas
+        // abandonadas por chaves duplicadas. Como cada registro aceito está
+        // dentro do blob, contagens absurdas param na varredura e não viram
+        // alocação.
+        let mut scan_off = 8usize;
+        let mut inserted = 0usize;
+        let mut arena_capacity = 0usize;
         for _ in 0..n_contexts {
-            if off + 16 > raw.len() { break; }
-            // v2: chave u64 fixa, sem comprimento.
-            let ctx = u64::from_le_bytes(raw[off..off+8].try_into().unwrap());
-            off += 8;
-            let sum = f32::from_le_bytes(raw[off..off+4].try_into().unwrap());
-            off += 4;
-            if off + 4 > raw.len() { break; }
-            let n_next = u32::from_le_bytes(raw[off..off+4].try_into().unwrap()) as usize;
-            off += 4;
-            if off + n_next * 8 > raw.len() { break; }
-            let mut cands: Vec<Candidate> = Vec::with_capacity(n_next);
-            for _ in 0..n_next {
-                let lex = u32::from_le_bytes(raw[off..off+4].try_into().unwrap()); off += 4;
-                let cnt = f32::from_le_bytes(raw[off..off+4].try_into().unwrap()); off += 4;
-                cands.push(Candidate::new(lex, cnt));
+            if scan_off + 16 > raw.len() { break; }
+            let n_next = u32::from_le_bytes(raw[scan_off + 12..scan_off + 16].try_into().unwrap()) as usize;
+            let candidates_start = scan_off + 16;
+            let Some(candidates_end) = n_next
+                .checked_mul(8)
+                .and_then(|bytes| candidates_start.checked_add(bytes))
+            else {
+                scan_off = candidates_start;
+                break;
+            };
+            if candidates_end > raw.len() {
+                scan_off = candidates_start;
+                break;
             }
-            cube.table.insert_record(ctx, sum, &mut cands);
+            let cap = if n_next == 0 {
+                0
+            } else {
+                n_next.max(2).next_power_of_two()
+            };
+            arena_capacity = arena_capacity.saturating_add(cap);
+            inserted += 1;
+            scan_off = candidates_end;
         }
+
+        // Segunda passada: escreve os candidatos direto na arena, sem um
+        // vetor temporário por contexto. Duplicatas sobrescrevem e a tabela
+        // ordena cada faixa, como antes.
+        cube.table = CtxTable::with_capacities(inserted, arena_capacity);
+        let mut off = 8usize;
+        for _ in 0..inserted {
+            let ctx = u64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
+            let sum = f32::from_le_bytes(raw[off + 8..off + 12].try_into().unwrap());
+            let n_next = u32::from_le_bytes(raw[off + 12..off + 16].try_into().unwrap()) as usize;
+            off += 16;
+            let candidates = &raw[off..off + n_next * 8];
+            off += n_next * 8;
+            cube.table.insert_record_with(ctx, sum, n_next, |items| {
+                for (item, chunk) in items.iter_mut().zip(candidates.as_chunks::<8>().0.iter()) {
+                    let lex = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+                    let cnt = f32::from_le_bytes(chunk[4..8].try_into().unwrap());
+                    *item = Candidate::new(lex, cnt);
+                }
+            });
+        }
+        // A posição final é a da varredura: um registro truncado deixa o
+        // cursor onde o leitor anterior deixava, e as seções seguintes são
+        // interpretadas a partir dali.
+        off = scan_off;
 
         // Read unigram section
         if off + 4 <= raw.len() {
@@ -2910,7 +3490,7 @@ mod snn_fatorado_tests {
     #[test]
     fn sem_ctx_e_sem_fatorado_devolve_none() {
         let mut g = TripleGrammar::new(3);
-        assert!(g.snn_context_dist(&[], &[], 0.0).is_none());
+        assert!(g.snn_context_dist(&[], &[], 0.0, HashMap::new()).is_none());
     }
 
     #[test]
@@ -2926,9 +3506,408 @@ mod snn_fatorado_tests {
         g.snn_factored = true;
 
         let (dist, w) = g
-            .snn_context_dist(&toks[..40], &depths[..40], 0.5)
+            .snn_context_dist(&toks[..40], &depths[..40], 0.5, HashMap::new())
             .expect("com fatorado deve haver distribuição");
         assert_eq!(w, 1.0, "fatorado usa peso 1");
         assert!(!dist.is_empty(), "distribuição fatorada não pode ser vazia");
+    }
+}
+
+#[cfg(test)]
+mod gguf_streaming_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "amadeus_gguf_{name}_{}_{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn fixture() -> (TripleGrammar, HashMap<String, (u32, u16, u8, u16)>, Vec<String>) {
+        let mut grammar = TripleGrammar::new(3);
+        grammar.temperature = 0.7;
+        grammar.graph.insert(2, 0x1234);
+        grammar.lex_to_class.insert(2, 1);
+        grammar.lex_to_class.insert(3, 2);
+        // Dois registros: 32 bytes, numel 8, shape [1, 5] pela regra atual.
+        grammar.agreement_class.insert(1, HashMap::from([((2, 3), 1.0), ((4, 5), 2.0)]));
+        grammar.lexicon_class.insert(1, HashMap::from([(2, 3.0), (3, 1.0)]));
+
+        grammar.hier.clause.table.add(111, 2, 3.0);
+        grammar.hier.clause.table.add(111, 3, 1.0);
+        grammar.hier.clause.table.add(222, 1, 2.0);
+        grammar.hier.clause.unigram.insert(2, 3.0);
+        grammar.hier.clause.unigram.insert(3, 1.0);
+        grammar.hier.clause.total_lex = 4.0;
+        grammar.hier.clause.lambda = vec![0.6, 0.4];
+        grammar.hier.clause.lambdas_by_band = Some([vec![0.5], vec![0.6], vec![0.7]]);
+
+        let mut factored = crate::amadeus_m::factored::FactoredCube::new();
+        factored.views[0].table.add(1001, 2, 5.0);
+        factored.views[0].table.add(1001, 3, 1.0);
+        factored.views[0].unigram.insert(2, 5.0);
+        factored.views[0].total_lex = 6.0;
+        factored.views[0].lambdas_by_band = Some([vec![0.1], vec![0.2], vec![0.3]]);
+        factored.views[1].table.add(2002, 2, 4.0);
+        factored.views[2].table.add(3003, 3, 2.0);
+        grammar.factored = Some(factored);
+
+        let mut snn = crate::amadeus_m::snn::SpikingNetwork::new(2, 3, vec![10, 20], 5.0, 1.0, 2, 1.0, 16);
+        snn.synapses_ih = vec![vec![0.1, 0.2, 0.3], vec![0.4, 0.5, 0.6]];
+        snn.synapses_ho = vec![vec![0.7, 0.8], vec![0.9, 1.0], vec![1.1, 1.2]];
+        grammar.snn = Some(snn);
+
+        let lexicon = HashMap::from([
+            ("o".to_string(), (1, 10, 1, 0)),
+            ("casa".to_string(), (2, 20, 1, 0)),
+            ("corre".to_string(), (3, 30, 2, 0)),
+        ]);
+        let roots = vec!["casa".to_string(), String::new(), "corre".to_string()];
+        (grammar, lexicon, roots)
+    }
+
+    fn section(path: &PathBuf, name: &str) -> (Vec<u8>, Vec<u64>) {
+        let data = fs::read(path).unwrap();
+        let header = crate::quant::gguf::parse_header(&data).unwrap();
+        let info = header.tensor_infos.iter().find(|t| t.name == name).unwrap();
+        let numel: u64 = info.shape.iter().product();
+        let start = (header.data_offset + info.offset) as usize;
+        let end = start + (numel * 4) as usize;
+        (data[start..end].to_vec(), info.shape.clone())
+    }
+
+    #[test]
+    fn save_load_com_fatorado_pendente_e_materializacao() {
+        let dir = temp_dir("pendente");
+        let path = dir.join("modelo.gguf");
+        let (grammar, lexicon, roots) = fixture();
+        grammar.save_gguf(path.to_str().unwrap(), &lexicon, &roots).unwrap();
+
+        // Divergências de shape preservadas nesta fase.
+        assert_eq!(section(&path, "lexicon.forms").1, vec![3, 8]);
+        assert_eq!(section(&path, "lexicon.roots").1, vec![2]);
+        assert_eq!(section(&path, "t2.class.data").1, vec![1, 5]);
+
+        let mut loaded = TripleGrammar::new(3);
+        loaded.load_gguf(path.to_str().unwrap()).unwrap();
+        assert!(loaded.has_factored());
+        assert!(loaded.factored_pending());
+        assert!(loaded.factored.is_none());
+        assert_eq!(loaded.hier.clause.table.len(), 2);
+        assert_eq!(loaded.hier.clause.table.candidate_count(), 3);
+        assert_eq!(loaded.graph.get(&2), Some(&0x1234));
+        assert!(loaded.lex_forms.iter().any(|f| f == "casa"));
+        let snn = loaded.snn.as_ref().expect("SNN deve carregar");
+        assert_eq!(snn.output_labels, vec![10, 20]);
+        assert_eq!(snn.synapses_ih.len(), 2);
+        assert!((snn.synapses_ih[1][2] - 0.6).abs() < 1e-6);
+        assert!((snn.synapses_ho[2][1] - 1.2).abs() < 1e-6);
+
+        // Geração comum não usa o fatorado e não materializa.
+        let seed = vec![Token7::new(1, 0), Token7::new(2, 0)];
+        let _ = loaded.generate(&seed, 3);
+        assert!(loaded.factored_pending(), "generate não pode materializar o fatorado");
+        assert!(loaded.factored.is_none());
+
+        assert!(loaded.ensure_factored().unwrap());
+        assert!(!loaded.factored_pending());
+        let factored = loaded.factored.as_ref().expect("fatorado materializado");
+        assert_eq!(factored.views[0].table.len(), 1);
+        assert_eq!(factored.views[0].table.candidate_count(), 2);
+        assert_eq!(factored.views[1].table.candidate_count(), 1);
+        assert_eq!(factored.views[2].table.candidate_count(), 1);
+        assert_eq!(factored.views[0].unigram.get(&2), Some(&5.0));
+        assert!(factored.views[0].lambdas_by_band.is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_apos_load_sem_ensure_preserva_bytes_fatorados() {
+        let dir = temp_dir("preserva");
+        let first = dir.join("primeiro.gguf");
+        let second = dir.join("segundo.gguf");
+        let (grammar, lexicon, roots) = fixture();
+        grammar.save_gguf(first.to_str().unwrap(), &lexicon, &roots).unwrap();
+
+        let mut loaded = TripleGrammar::new(3);
+        loaded.load_gguf(first.to_str().unwrap()).unwrap();
+        assert!(loaded.factored_pending());
+        loaded.save_gguf(second.to_str().unwrap(), &lexicon, &roots).unwrap();
+        assert!(loaded.factored_pending(), "save não pode materializar o fatorado");
+        assert!(loaded.factored.is_none());
+
+        for name in ["factored.lex.blob", "factored.cls.blob", "factored.mix.blob"] {
+            assert_eq!(section(&first, name), section(&second, name), "seção {name}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sobrescrita_atomica_sem_temporario() {
+        let dir = temp_dir("atomica");
+        let path = dir.join("modelo.gguf");
+        let (mut grammar, lexicon, roots) = fixture();
+        grammar.save_gguf(path.to_str().unwrap(), &lexicon, &roots).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        grammar.temperature = 0.9;
+        grammar.save_gguf(path.to_str().unwrap(), &lexicon, &roots).unwrap();
+
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["modelo.gguf".to_string()], "temporário vazou: {entries:?}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640, "permissões devem ser preservadas");
+
+            // Salvar pelo symlink escreve no alvo e mantém o link.
+            let link = dir.join("link.gguf");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            grammar.temperature = 1.1;
+            grammar.save_gguf(link.to_str().unwrap(), &lexicon, &roots).unwrap();
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            let mut loaded = TripleGrammar::new(3);
+            loaded.load_gguf(path.to_str().unwrap()).unwrap();
+            assert!((loaded.temperature - 1.1).abs() < 1e-6);
+            let entries: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                entries.iter().all(|name| !name.contains(".tmp.")),
+                "temporário vazou: {entries:?}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arquivo_vazio_e_magic_errado_dao_erro() {
+        let dir = temp_dir("erros");
+        let empty = dir.join("vazio.gguf");
+        fs::write(&empty, []).unwrap();
+        let mut grammar = TripleGrammar::new(3);
+        assert!(grammar.load_gguf(empty.to_str().unwrap()).is_err());
+
+        let bad = dir.join("errado.gguf");
+        fs::write(&bad, b"XXXX conteudo qualquer").unwrap();
+        assert!(grammar.load_gguf(bad.to_str().unwrap()).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sem_fatorado_nao_fica_pendente() {
+        let dir = temp_dir("sem_fatorado");
+        let path = dir.join("modelo.gguf");
+        let (mut grammar, lexicon, roots) = fixture();
+        grammar.factored = None;
+        grammar.save_gguf(path.to_str().unwrap(), &lexicon, &roots).unwrap();
+
+        let mut loaded = TripleGrammar::new(3);
+        loaded.load_gguf(path.to_str().unwrap()).unwrap();
+        assert!(!loaded.has_factored());
+        assert!(!loaded.factored_pending());
+        assert!(!loaded.ensure_factored().unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pendente_com_visao_ausente_grava_tres_secoes() {
+        let dir = temp_dir("visao_ausente");
+        let raw_path = dir.join("lex.blob");
+        let path = dir.join("modelo.gguf");
+
+        // Blob cru da visão lex, mapeado como um load anterior faria.
+        let mut cube = crate::amadeus_m::hypercube::HyperCube::new(4);
+        cube.table.add(777, 2, 3.0);
+        let mut writer = StreamWriter::new(Vec::new());
+        TripleGrammar::write_cubo_blob(&mut writer, &cube).unwrap();
+        let raw = writer.into_inner().unwrap();
+        fs::write(&raw_path, &raw).unwrap();
+        let file = fs::File::open(&raw_path).unwrap();
+        let mmap = unsafe { memmap2::Mmap::map(&file).unwrap() };
+        drop(file);
+
+        let (mut grammar, lexicon, roots) = fixture();
+        grammar.factored = None;
+        grammar.factored_deferred = Some(crate::amadeus_m::factored::DeferredFactored {
+            mmap,
+            views: [
+                Some(crate::amadeus_m::factored::DeferredBlob {
+                    range: 0..raw.len(),
+                    shape: vec![(raw.len() / 4) as u64],
+                }),
+                None,
+                None,
+            ],
+        });
+        grammar.save_gguf(path.to_str().unwrap(), &lexicon, &roots).unwrap();
+
+        assert_eq!(section(&path, "factored.lex.blob").0, raw);
+        assert_eq!(section(&path, "factored.cls.blob").0.len(), 60);
+        assert_eq!(section(&path, "factored.mix.blob").0.len(), 40);
+
+        let mut loaded = TripleGrammar::new(3);
+        loaded.load_gguf(path.to_str().unwrap()).unwrap();
+        assert!(loaded.factored_pending());
+        assert!(loaded.ensure_factored().unwrap());
+        let factored = loaded.factored.as_ref().unwrap();
+        assert_eq!(factored.views[0].table.candidate_count(), 1);
+        assert_eq!(factored.views[1].table.len(), 0);
+        assert_eq!(factored.views[1].lambda.len(), 9);
+        assert_eq!(factored.views[2].table.len(), 0);
+        assert_eq!(factored.views[2].lambda.len(), 4);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn faixas_de_tensor_com_overflow_sao_recusadas() {
+        use crate::quant::gguf::GgufTensorInfo;
+        use crate::quant::QuantType;
+        let info = |shape: Vec<u64>, offset: u64| GgufTensorInfo {
+            name: "x".into(),
+            n_dims: shape.len() as u32,
+            shape,
+            quant_type: QuantType::F32,
+            offset,
+        };
+        assert_eq!(gguf_tensor_range(100, &info(vec![2, 3], 8), 200), Some(108..132));
+        assert_eq!(gguf_tensor_range(100, &info(vec![u64::MAX, 2], 0), 200), None);
+        assert_eq!(gguf_tensor_range(100, &info(vec![10], u64::MAX), 200), None);
+        assert_eq!(gguf_tensor_range(100, &info(vec![1000], 0), 200), None);
+        // Shape vazio mantém o produto 1 do comportamento anterior.
+        assert_eq!(gguf_tensor_range(100, &info(vec![], 0), 200), Some(100..104));
+    }
+
+    fn blob_record(blob: &mut Vec<u8>, ctx: u64, sum: f32, candidates: &[(u32, f32)]) {
+        blob.extend_from_slice(&ctx.to_le_bytes());
+        blob.extend_from_slice(&sum.to_le_bytes());
+        blob.extend_from_slice(&(candidates.len() as u32).to_le_bytes());
+        for &(lex, cnt) in candidates {
+            blob.extend_from_slice(&lex.to_le_bytes());
+            blob.extend_from_slice(&cnt.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn blob_duplicado_fora_de_ordem_e_secoes_finais() {
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&CUBO_BLOB_VERSION.to_le_bytes());
+        blob.extend_from_slice(&3u32.to_le_bytes());
+        blob_record(&mut blob, 9, 3.0, &[(30, 1.0), (10, 2.0)]);
+        blob_record(&mut blob, 5, 1.0, &[(7, 1.0)]);
+        // Duplicata sobrescreve o registro anterior da chave 9.
+        blob_record(&mut blob, 9, 1.5, &[(20, 1.5)]);
+        blob.extend_from_slice(&1u32.to_le_bytes());
+        blob.extend_from_slice(&4.0f32.to_le_bytes());
+        blob.extend_from_slice(&42u32.to_le_bytes());
+        blob.extend_from_slice(&4.0f32.to_le_bytes());
+        blob.extend_from_slice(&2u32.to_le_bytes());
+        blob.extend_from_slice(&0.25f32.to_le_bytes());
+        blob.extend_from_slice(&0.75f32.to_le_bytes());
+        blob.extend_from_slice(&1u32.to_le_bytes());
+        for value in [0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2] {
+            blob.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let mut cube = crate::amadeus_m::hypercube::HyperCube::new(4);
+        TripleGrammar::read_cubo_blob(&blob, &mut cube);
+        assert_eq!(cube.table.len(), 2);
+        assert_eq!(cube.table.candidate_count(), 2);
+        let view = cube.table.get(9).unwrap();
+        assert_eq!(view.items.len(), 1);
+        let lex = view.items[0].lex;
+        assert_eq!(lex, 20);
+        assert_eq!(view.sum, 1.5);
+        let view = cube.table.get(5).unwrap();
+        let lex = view.items[0].lex;
+        assert_eq!(lex, 7);
+        assert_eq!(cube.unigram.get(&42), Some(&4.0));
+        assert_eq!(cube.total_lex, 4.0);
+        assert_eq!(cube.lambda, vec![0.25, 0.75]);
+        let bands = cube.lambdas_by_band.as_ref().expect("bandas");
+        assert_eq!(bands[0].len(), 4);
+        assert_eq!(bands[2].len(), 4);
+    }
+
+    #[test]
+    fn blob_curto_ou_versao_errada_preserva_lambda_e_bandas() {
+        let mut cube = crate::amadeus_m::hypercube::HyperCube::new(4);
+        cube.table.add(1, 2, 1.0);
+        cube.unigram.insert(2, 1.0);
+        cube.total_lex = 1.0;
+        cube.lambda = vec![9.0];
+        cube.lambdas_by_band = Some([vec![1.0], vec![2.0], vec![3.0]]);
+
+        TripleGrammar::read_cubo_blob(&[1, 2, 3], &mut cube);
+        assert_eq!(cube.table.len(), 0);
+        assert!(cube.unigram.is_empty());
+        assert_eq!(cube.total_lex, 0.0);
+        assert_eq!(cube.lambda, vec![9.0]);
+        assert!(cube.lambdas_by_band.is_some());
+
+        let mut wrong = Vec::new();
+        wrong.extend_from_slice(&99u32.to_le_bytes());
+        wrong.extend_from_slice(&0u32.to_le_bytes());
+        TripleGrammar::read_cubo_blob(&wrong, &mut cube);
+        assert_eq!(cube.lambda, vec![9.0]);
+        assert!(cube.lambdas_by_band.is_some());
+    }
+
+    #[test]
+    fn blob_truncado_replica_parada_parcial() {
+        // O registro promete candidatos além do blob. O leitor anterior
+        // parava com o cursor no início dos candidatos, e a seção de
+        // unigramas era interpretada dali. A varredura preserva isso,
+        // inclusive com contagem absurda.
+        for n_next in [10u32, u32::MAX] {
+            let mut blob = Vec::new();
+            blob.extend_from_slice(&CUBO_BLOB_VERSION.to_le_bytes());
+            blob.extend_from_slice(&1u32.to_le_bytes());
+            blob.extend_from_slice(&9u64.to_le_bytes());
+            blob.extend_from_slice(&1.0f32.to_le_bytes());
+            blob.extend_from_slice(&n_next.to_le_bytes());
+            // A partir daqui, o que seria candidato vira unigrama e lambda.
+            blob.extend_from_slice(&1u32.to_le_bytes());
+            blob.extend_from_slice(&7.0f32.to_le_bytes());
+            blob.extend_from_slice(&42u32.to_le_bytes());
+            blob.extend_from_slice(&3.0f32.to_le_bytes());
+            blob.extend_from_slice(&1u32.to_le_bytes());
+            blob.extend_from_slice(&0.5f32.to_le_bytes());
+            blob.extend_from_slice(&0u32.to_le_bytes());
+
+            let mut cube = crate::amadeus_m::hypercube::HyperCube::new(4);
+            TripleGrammar::read_cubo_blob(&blob, &mut cube);
+            assert_eq!(cube.table.len(), 0, "n_next={n_next}");
+            assert_eq!(cube.unigram.get(&42), Some(&3.0), "n_next={n_next}");
+            assert_eq!(cube.total_lex, 7.0, "n_next={n_next}");
+            assert_eq!(cube.lambda, vec![0.5], "n_next={n_next}");
+            assert!(cube.lambdas_by_band.is_none(), "n_next={n_next}");
+        }
     }
 }
