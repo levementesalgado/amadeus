@@ -87,6 +87,14 @@ pub struct TripleGrammar {
     /// (`--snn-fatorado` / `AMADEUS_SNN_FATORADO=1`). Sem fatorado treinado,
     /// cai no comportamento de `--ctx`.
     pub snn_factored: bool,
+    /// Usa a morfologia canônica da forma no léxico em vez da amostrada pelo
+    /// T2. A chave do CUBO inclui `MORPH`; o T2 pode amostrar flexão diferente
+    /// da que o `Compiler` atribuiu no treino, quebrando o contexto.
+    /// `AMADEUS_MORPH_CANONICO=1`.
+    pub morph_canonico: bool,
+    /// Decodificação restrita: só aceita transições que existam no contexto
+    /// de ordem 2 da tabela treinada. `AMADEUS_RESTRITO=1`.
+    pub restrito: bool,
 }
 
 impl TripleGrammar {
@@ -135,6 +143,8 @@ impl TripleGrammar {
             snn_mantidos: 0,
             snn_ctx_weight: 0.0,
             snn_factored: std::env::var("AMADEUS_SNN_FATORADO").is_ok_and(|v| v == "1"),
+            morph_canonico: std::env::var("AMADEUS_MORPH_CANONICO").is_ok_and(|v| v == "1"),
+            restrito: std::env::var("AMADEUS_RESTRITO").is_ok_and(|v| v == "1"),
         }
     }
 
@@ -1151,6 +1161,52 @@ impl TripleGrammar {
         out
     }
 
+    /// Decodificação restrita (Fase 1): mantém a transição dentro do contexto
+    /// de ordem 2 treinado. Se o candidato não existe no contexto exato do
+    /// último token, amostra um que exista, proporcional à contagem.
+    fn restringir_lex(&mut self, history: &[Token7], lex: u32) -> u32 {
+        if !self.restrito || lex == 0 || history.is_empty() {
+            return lex;
+        }
+        let ultimo = &history[history.len() - 1..];
+        let cands = self.hier.clause.candidatos_exatos(ultimo, &[0]);
+        if cands.is_empty() {
+            return lex; // sem estatística para o último token: não força
+        }
+        // Prefere candidatos cujo par (anterior, candidato) também tenha
+        // contexto treinado. O morph do candidato ainda não existe aqui;
+        // usa o canônico da forma como proxy.
+        let mut validos: Vec<(u32, f32)> = Vec::new();
+        for &(c, w) in &cands {
+            let m = self
+                .lex_forms
+                .get(c as usize)
+                .and_then(|f| self.form_to_id.get(&f.to_lowercase()))
+                .map(|&(_, m)| m)
+                .unwrap_or(0);
+            let par = [ultimo[0].clone(), Token7::new(c, m)];
+            if !self.hier.clause.candidatos_exatos(&par, &[0, 0]).is_empty() {
+                validos.push((c, w));
+            }
+        }
+        let cands = if validos.is_empty() { cands } else { validos };
+        if cands.iter().any(|&(l, _)| l == lex) {
+            return lex;
+        }
+        let total: f64 = cands.iter().map(|&(_, c)| c as f64).sum();
+        if total <= 0.0 {
+            return cands[0].0;
+        }
+        let mut r = self.rng.f64() * total;
+        for (l, c) in cands {
+            r -= c as f64;
+            if r <= 0.0 {
+                return l;
+            }
+        }
+        lex
+    }
+
     /// Monta o token final de uma amostragem já refinada, com as dimensões
     /// reconstruídas. Centraliza o caminho para que nenhuma via de geração
     /// devolva ao histórico um token com `graph/orth/...` zerados.
@@ -1184,6 +1240,17 @@ impl TripleGrammar {
         let (morph_detail, style) = self.sample_features_multi_hop(&syn_history, syn_off, cls, &clause_depths);
         let morph = (cls as u16) | morph_detail;
         let lex = self.sample_lex_full(morph, syn_func, style, cls, lex);
+
+        // Experimento: morfologia canônica da forma no léxico (ver campo).
+        let morph = if self.morph_canonico {
+            self.lex_forms
+                .get(lex as usize)
+                .and_then(|f| self.form_to_id.get(&f.to_lowercase()))
+                .map(|&(_, m)| m)
+                .unwrap_or(morph)
+        } else {
+            morph
+        };
 
         let mut tok = Token7::new(lex, morph).with_syn(syn_off, syn_func).with_style(style);
         self.completar_token(&mut tok);
@@ -1375,7 +1442,8 @@ impl TripleGrammar {
         let raw = self.hier.generate(&seed, max_len);
         let mut out = seed.clone();
         for tok in raw.iter().skip(seed.len()) {
-            let refined = self.refine_token(&out, tok.lex);
+            let lex = self.restringir_lex(&out, tok.lex);
+            let refined = self.refine_token(&out, lex);
             out.push(refined);
             if refined.lex == 0 { break; }
         }
@@ -1399,6 +1467,7 @@ impl TripleGrammar {
                 None => 0,
             };
             if lex == 0 { break; }
+            let lex = self.restringir_lex(&syn_history, lex);
             let refined = self.refine_token(&out, lex);
             out.push(refined);
             if refined.lex == 0 { break; }
@@ -1501,6 +1570,7 @@ impl TripleGrammar {
                 // Fallback: grammar morfológica
                 self.sample_lex_full(refined.morph, refined.syn_func, refined.style, refined.morph_class(), cubo_lex)
             };
+            let final_lex = self.restringir_lex(&syn_history, final_lex);
 
             self.snn_passos += 1;
             if final_lex == cubo_lex {

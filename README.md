@@ -309,6 +309,8 @@ contagens é o comportamento correto de uma tabela de frequência.
 cargo run --release --bin train_wikipedia -- <args>   # corpus Wikipédia
 cargo run --release --bin benchmark_wikipedia        # avalia
 cargo run --release --bin gerar -- "prompt"          # gera + densidade/lastro
+cargo run --release --bin chat -- --modelo training/wikipedia_v11.gguf --shards training/spills/v11  # chat interativo (só inferência)
+cargo run --release --bin chat -- --modelo training/wikipedia_v11.gguf --shards training/spills/v11 --instruct gemma4:e2b-it-qat  # híbrido: AMADEUS dá contexto, instruct responde
 cargo run --release --bin mede_fase0 -- --wiki-dir ... --gguf ...  # PPL held-out
 cargo run --release --bin train_iterative            # treino iterativo
 cargo run --release --bin test_compiler              # decompõe frase em Token7

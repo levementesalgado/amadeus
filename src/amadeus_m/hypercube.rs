@@ -373,10 +373,37 @@ impl HyperCube {
     /// Devolve uma visão emprestada. O merge pendente+antigo usa `scratch`,
     /// reutilizado entre chamadas: não há alocação por consulta.
     pub fn lookup_ctx(&mut self, ctx: &[u128]) -> Option<CandsView<'_>> {
+        self.lookup_ctx_impl(ctx, true)
+    }
+
+    /// Candidatos do contexto exato, **sem** mexer nos contadores de
+    /// diagnóstico. Usado pela decodificação restrita.
+    pub fn candidatos_exatos(
+        &mut self,
+        history: &[Token7],
+        clause_depths: &[u8],
+    ) -> Vec<(u32, f32)> {
+        if history.is_empty() {
+            return Vec::new();
+        }
+        let mask = self.dim_mask;
+        let ctx: Vec<u128> = history
+            .iter()
+            .enumerate()
+            .map(|(j, t)| pack8d_masked(t, clause_depths.get(j).copied().unwrap_or(0), mask))
+            .collect();
+        self.lookup_ctx_impl(&ctx, false)
+            .map(|v| v.items.iter().map(|c| (c.lex, c.count())).collect())
+            .unwrap_or_default()
+    }
+
+    fn lookup_ctx_impl(&mut self, ctx: &[u128], contar: bool) -> Option<CandsView<'_>> {
         let n = ctx.len();
-        self.lookups += 1;
-        if n < self.lookups_ordem.len() {
-            self.lookups_ordem[n] += 1;
+        if contar {
+            self.lookups += 1;
+            if n < self.lookups_ordem.len() {
+                self.lookups_ordem[n] += 1;
+            }
         }
         let k = chave(ctx);
 
@@ -402,7 +429,7 @@ impl HyperCube {
                 sum = scratch.iter().map(|c| c.count()).sum();
             }
             self.scratch = scratch;
-            self.registrar_hit(n);
+            if contar { self.registrar_hit(n); }
             return Some(CandsView { items: &self.scratch, sum });
         }
 
@@ -412,14 +439,16 @@ impl HyperCube {
             if let Some(found) = store.get_key(k) {
                 // Campos disjuntos: não dá para chamar `self.registrar_hit`
                 // enquanto `found` empresta `self.shards`.
-                self.hits += 1;
-                if n < self.hits_ordem.len() {
-                    self.hits_ordem[n] += 1;
+                if contar {
+                    self.hits += 1;
+                    if n < self.hits_ordem.len() {
+                        self.hits_ordem[n] += 1;
+                    }
                 }
                 return Some(found);
             }
         }
-        if self.table.get(k).is_some() {
+        if self.table.get(k).is_some() && contar {
             self.registrar_hit(n);
         }
         self.table.get(k)
