@@ -1,4 +1,4 @@
-# AMADEUS — README unificado (atualizado em 2026-11-15, pós-v11)
+# AMADEUS — README unificado (estado revisado em 2026-12-21; medições históricas datadas no texto)
 
 > Documentação consolidada: todos os `.md` do repositório foram unificados neste
 > arquivo. O texto histórico foi reescrito para refletir o código atual; onde um
@@ -6,7 +6,9 @@
 >
 > **Mapa completo da arquitetura:** [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md).
 > **Achados medidos:** [`docs/DESCOBERTAS.md`](docs/DESCOBERTAS.md).
-> **Mapa de todos os documentos:** seção 16 deste README.
+> **Mapa de todos os documentos:** seção 15 deste README.
+> **Reprodutibilidade:** [`docs/REPRODUTIBILIDADE.md`](docs/REPRODUTIBILIDADE.md).
+> **Avaliação cega pendente:** [`docs/PROTOCOLO_AVALIACAO_CEGA.md`](docs/PROTOCOLO_AVALIACAO_CEGA.md).
 
 ## 1. Visão geral
 
@@ -15,9 +17,10 @@ Amadeus é um motor de inferência **100% Rust, CPU-only**, com duas camadas:
 - **Caminho que funciona (AMADEUS-M):** compilador morfológico + gramática
   tabular (CUBO + T2/T3 + SNN) sobre sequências numéricas `Token7`. Não é rede
   neural tradicional, não usa retropropagação.
-- **Transformer (histórico):** código órfão movido para a branch
-  `transformer-orfao` (Fase 3, 2026-11-07): `src/model/`, `src/layers/`,
-  `src/sampler/`, `src/tokenizer/`, `src/main.rs`. `src/quant/` (GGUF) e
+- **Transformer (histórico):** código órfão foi movido para a branch
+  `transformer-orfao` na Fase 3 (2026-11-07), mas essa branch não está mais
+  entre as branches remotas auditadas em 2026-12-21. As referências abaixo são
+  registro histórico, não instrução de checkout. `src/quant/` (GGUF) e
   `src/tensor/` ficaram na `main` — são compartilhados com o AMADEUS-M.
   Números comparativos de custo estão na seção 10 (binário reproduzível
   na branch).
@@ -40,7 +43,7 @@ cargo run --release --bin gerar -- --modelo training/wikipedia_v11.gguf --shards
 cargo run --release --bin benchmark_wikipedia  # avalia
 ```
 
-**Estado em 2026-11-15 (pós-v11):** o modelo medido é
+**Estado medido em 2026-11-15 (pós-v11):** o modelo medido é
 `training/wikipedia_v11.gguf` (1,2 GB) + `training/spills/v11` (58 shards
 canônicos + 2 `sentence_`, 662 MB), treinado com a mesma receita do v9 e
 `AMADEUS_DIM_MASK=0x13` (LEX|MORPH|PUNCT). A chave do CUBO passou a ser
@@ -59,6 +62,12 @@ SNN ao contexto (`--ctx 1.0`) sobe os bigramas de corpus de 0,4% para
 opt-in até a avaliação subjetiva (`docs/EXPERIMENTO_SNN_CTX.md`). O subword continua opt-in
 (`AMADEUS_SUBWORD=1`); o default é sem subword. `underworld.gguf` (230 KB)
 é o modelo-demo PCFG, não o modelo de produção.
+
+**Adições posteriores sem nova promoção de padrão:** em 2026-12-17 entraram
+KN completo medido negativo, filtro de ruído opt-in, SNN+fatorado preliminar,
+emissão/runtime Hako e documentação de status; em 2026-12-21 entraram GUI
+Swing de catálogo/chat e ajustes no gerador. Essas adições não substituem a
+avaliação cega pendente nem transformam resultado preliminar em padrão.
 
 ## 2. Token7 — representação atual
 
@@ -281,8 +290,9 @@ par=originalista, ímpar=vanguardista — existe no código, mas só regula
 ### 10.2 Hipercubo vs. transformer (custo, não qualidade)
 
 Mesmo hardware (4 cores, i5 540, 5,7 GB RAM), 500 tokens, pesos aleatórios.
-Binário `baseline_transformer` preservado na branch `transformer-orfao`
-(Fase 3); os números abaixo são a tabela histórica medida.
+Binário `baseline_transformer` foi preservado na branch histórica
+`transformer-orfao` (Fase 3), ausente das branches remotas auditadas em
+2026-12-21; os números abaixo são a tabela histórica medida.
 
 | | tok/s | CPU | uso | tok/s por core | RAM |
 |---|---|---|---|---|---|
@@ -320,7 +330,7 @@ cargo run --release --bin harness_medicao            # afinidade, RAM/disco, son
 cargo run --release --bin mede_compiler              # origem/raiz, round-trip, vizinhança
 cargo run --release --bin mede_cubo                  # custo do CUBO
 cargo run --release --bin controle_ngram             # controle n-gram
-# `baseline_transformer` (custo transformer) está na branch `transformer-orfao`
+# `baseline_transformer` (custo transformer) é histórico da branch `transformer-orfao`, ausente na auditoria de 2026-12-21
 cargo run --release --bin diagnose_chave             # diagnóstico da chave canônica
 cargo run --release --bin mede_contexto              # acerto de contexto do CUBO por ordem
 AMADEUS_DIAG=1 cargo run --release --bin gerar -- "prompt"  # + bigramas, posição e modo SNN
@@ -342,7 +352,7 @@ Treino: PCFG (~9K tokens/iteração) + corpus Wikipédia + compilador morfológi
 
 | Lacuna | Impacto | Onde |
 |---|---|---|
-| Transformer órfão | ~1,1 mil linhas sem binário (movido) | branch `transformer-orfao` (Fase 3) |
+| Transformer órfão | ~1,1 mil linhas sem binário (movido) | branch histórica `transformer-orfao`, ausente na auditoria de 2026-12-21 |
 | `underworld/` é só seed | 40 palavras + colisão de ids 1–5 entre arquivos | `underworld/lingua/raizes/`, `FASE3_HIGIENE.md` §1 |
 | Regência exata | heuristicamente estrutural hoje | `syntax.rs` (pretende tabela lexical) |
 | Agente da passiva com grafia `por` | heurística verbo+prep+nome | `syntax.rs` |
@@ -403,7 +413,7 @@ src/bin/                     # binários (ver seção 11)
 src/quant/                   # GGUF (compartilhado com o AMADEUS-M)
 src/tensor/                  # ops tensoriais (compartilhado com o AMADEUS-M)
 # src/model/, src/layers/, src/sampler/, src/tokenizer/, src/main.rs:
-# transformer histórico, na branch `transformer-orfao`
+# transformer histórico, registrado na branch `transformer-orfao` da Fase 3
 tests/                       # gguf_*, shard_*, chave_canonica, grammar_load
 ```
 
@@ -424,7 +434,7 @@ consultá-lo.
 | `docs/SINTESE_APLICACOES.md` | leitura do repositório por módulos e aplicações de ponta a ponta | para escolher onde contribuir |
 | `paper/memory_you_need_more_this.tex` | artigo de posição em português, 32 páginas, com a AMADEUS como estudo de caso | para o argumento científico |
 | `paper/memory_you_need_more_this.pdf` | versão compilada do artigo | leitura sem LaTeX |
-| `paper/refs.bib` | referências do artigo | edição do paper |
+| referências inline nos `.tex` | bibliografia do artigo | edição do paper; não há `paper/refs.bib` no estado auditado |
 | `paper/Makefile` | compilação do PDF (`make`, `make clean`) | ao editar o artigo |
 
 ### 15.2 Planejamento e registro
@@ -434,7 +444,9 @@ consultá-lo.
 | `docs/PLANO_FASES.md` | pauta persistente das fases, critérios de fechamento e itens descartados |
 | `docs/REGISTRO_2026-11-07.md` | registro total da sessão de 2026-11-07, modelos da época e veredito gerencial |
 | `docs/RELATO_SAIDAS.md` | saídas verbatim da geração, características observáveis e causa no código |
-| `docs/TODO_lambda.md` | investigação do colapso de `lambda` no EM, causa confirmada e correção |
+| `docs/TODO_lambda.md` | investigação do colapso de `lambda` no EM, causa confirmada e correção; nome histórico, não TODO aberto |
+| `docs/REPRODUTIBILIDADE.md` | manifesto de artefatos, hashes disponíveis, comandos, métricas e limites | antes de reproduzir ou comparar números |
+| `docs/PROTOCOLO_AVALIACAO_CEGA.md` | protocolo para decidir `--ctx 1.0` e SNN+fatorado sem viés de modo | antes de trocar qualquer padrão |
 
 ### 15.3 Fases e resultados
 
@@ -494,7 +506,7 @@ seção 7 de `docs/DESCOBERTAS.md`.
 | `src/amadeus_m/` | núcleo: `compiler`, `token7`, `hypercube`, `ctx_table`, `shard`, `hierarchical`, `syntax`, `semantics`, `triple_grammar`, SNN |
 | `src/bin/` | binários de treino, geração, medição e diagnóstico (seção 11) |
 | `src/quant/`, `src/tensor/` | GGUF e operações tensoriais compartilhadas |
-| `tests/` | 14 arquivos de integração, 78 testes, além de 20 na biblioteca |
+| `tests/` | 15 arquivos de integração; contagem estática de 81 testes anotados em `tests/` e 32 em `src/` em 2026-12-21 |
 | `training/` | GGUFs, `.bin` e shards (fora do git); v11 é o modelo medido, v12 é experimental |
 | `underworld/` | seed linguística de 40 palavras usada pelo modelo-demo PCFG |
 | `data/morfessor_roots.txt` | 1.074 raízes extras usadas no treino e no prompt |
