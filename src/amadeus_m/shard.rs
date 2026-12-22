@@ -29,9 +29,10 @@
 //! candidatos (`ctx_table.rs` explica a quantização).
 //!
 //! O índice em RAM é compacto: `u32` por balde (sondagem linear) e `u32` de
-//! offset por contexto. A chave não é duplicada em RAM; ela é lida do próprio
-//! mmap no momento da comparação. Isso evita o `FxHashMap<u64, u64>` antigo,
-//! que custava ~40 bytes por contexto só de índice.
+//! offset por contexto. Os bits baixos do balde guardam índice mais um; os
+//! bits altos guardam um fingerprint da chave. Miss com fingerprint
+//! diferente não toca o mmap. Hit sempre confere a chave completa no mmap,
+//! então o filtro não cria falso negativo nem muda o resultado.
 //!
 //! A carga do índice fica em ~2/3 (em vez de 1/2): com um shard de 1,16 M
 //! contextos isso evita um salto de potência de dois e corta pela metade os
@@ -47,11 +48,14 @@ use std::path::{Path, PathBuf};
 
 const MAGIC_V2: &[u8; 8] = b"AMDSHRD2";
 const MAGIC_V3: &[u8; 8] = b"AMDSHRD3";
-const EMPTY: u32 = u32::MAX;
+const EMPTY: u32 = 0;
 
 struct ShardIndex {
     mask: usize,
-    /// Balde -> índice do contexto em `offs` (ou `EMPTY`).
+    /// Máscara dos bits baixos que guardam índice do contexto mais um.
+    /// Os bits restantes do balde são fingerprint da chave.
+    idx_mask: u32,
+    /// Balde -> fingerprint e índice do contexto em `offs` (ou `EMPTY`).
     slots: Vec<u32>,
     /// Índice do contexto -> offset do registro no arquivo.
     offs: Vec<u32>,
@@ -62,28 +66,48 @@ impl ShardIndex {
         // Carga alvo ~2/3. `n * 2` desperdiçava memória e, logo acima de uma
         // potência de dois (ex.: 1,16 M), dobrava os baldes sem necessidade.
         let cap = (n + n / 2).max(16).next_power_of_two();
+        let idx_bits = if n == 0 {
+            0
+        } else {
+            32 - (n as u32).leading_zeros()
+        };
+        let idx_mask = if idx_bits >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << idx_bits) - 1
+        };
         Self {
             mask: cap - 1,
+            idx_mask,
             slots: vec![EMPTY; cap],
             offs: Vec::with_capacity(n),
         }
     }
 
     #[inline]
-    fn home(&self, key: CtxKey) -> usize {
+    fn hash(key: CtxKey) -> u64 {
         let mut x = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         x ^= x >> 29;
-        (x as usize) & self.mask
+        x
+    }
+
+    #[inline]
+    fn fingerprint(&self, hash: u64) -> u32 {
+        (hash >> 32) as u32 & !self.idx_mask
     }
 
     fn insert(&mut self, key: CtxKey, offset: u32) {
         let s = self.offs.len();
-        assert!(s < u32::MAX as usize, "shard com mais de 4 G contextos");
-        let mut i = self.home(key);
+        assert!(
+            (s as u64) < self.idx_mask as u64,
+            "shard com mais contextos que o declarado"
+        );
+        let hash = Self::hash(key);
+        let mut i = (hash as usize) & self.mask;
         while self.slots[i] != EMPTY {
             i = (i + 1) & self.mask;
         }
-        self.slots[i] = s as u32;
+        self.slots[i] = self.fingerprint(hash) | (s as u32 + 1);
         self.offs.push(offset);
     }
 
@@ -187,14 +211,18 @@ impl Shard {
     /// em v2 os candidatos são convertidos para `scratch` (uma vez por
     /// consulta, sem alocar).
     fn lookup(&mut self, key: CtxKey) -> Option<CandsView<'_>> {
-        let mut i = self.index.home(key);
+        let hash = ShardIndex::hash(key);
+        let fingerprint = self.index.fingerprint(hash);
+        let mut i = (hash as usize) & self.index.mask;
         loop {
-            let s = self.index.slots[i];
-            if s == EMPTY {
+            let packed = self.index.slots[i];
+            if packed == EMPTY {
                 return None;
             }
-            let off = self.index.offs[s as usize] as usize;
-            if read_u64(&self.data, off)? == key {
+            if packed & !self.index.idx_mask == fingerprint {
+                let s = (packed & self.index.idx_mask) - 1;
+                let off = self.index.offs[s as usize] as usize;
+                if read_u64(&self.data, off)? == key {
                 let sum = read_f32(&self.data, off + 8)?;
                 let n = read_u32(&self.data, off + 12)? as usize;
                 let start = off + 16;
@@ -212,6 +240,7 @@ impl Shard {
                     self.scratch.push(Candidate::new(lex, cnt));
                 }
                 return Some(CandsView { items: &self.scratch, sum });
+                }
             }
             i = (i + 1) & self.index.mask;
         }
@@ -372,5 +401,65 @@ impl ShardStore {
     /// Bytes do índice em RAM (não conta as páginas do mmap).
     pub fn index_bytes(&self) -> usize {
         self.shards.iter().map(|s| s.index_bytes()).sum()
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mascara_de_indice_nas_fronteiras() {
+        assert_eq!(ShardIndex::with_capacity(0).idx_mask, 0);
+        assert_eq!(ShardIndex::with_capacity(1).idx_mask, 1);
+        assert_eq!(ShardIndex::with_capacity(524_287).idx_mask, (1 << 19) - 1);
+        assert_eq!(ShardIndex::with_capacity(524_288).idx_mask, (1 << 20) - 1);
+        assert_eq!(ShardIndex::with_capacity(2_000_000).idx_mask, (1 << 21) - 1);
+    }
+
+    #[test]
+    fn shard_hit_e_miss_preservam_semantica() {
+        let dir = std::env::temp_dir().join(format!(
+            "amadeus-shard-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut table = CtxTable::new();
+        for key in 0..1_000u64 {
+            table.add(key * 17 + 3, (key % 50) as u32 + 1, 1.0);
+            table.add(key * 17 + 3, (key % 50) as u32 + 100, 2.0);
+        }
+        let mut store = ShardStore::open(&dir).unwrap();
+        store.flush(&table, 3_000.0).unwrap();
+        for key in 0..1_000u64 {
+            let view = store.get_key(key * 17 + 3).expect("hit esperado");
+            assert_eq!(view.items.len(), 2);
+            assert_eq!(view.sum, 3.0);
+        }
+        for key in 0..1_000u64 {
+            assert!(store.get_key(key * 17 + 4).is_none(), "miss esperado");
+        }
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fingerprint_empacota_sem_colidir_com_vazio() {
+        let mut index = ShardIndex::with_capacity(3);
+        for (s, key) in [10u64, 20, 30].into_iter().enumerate() {
+            index.insert(key, (s * 16) as u32);
+        }
+        let mut found = Vec::new();
+        for packed in index.slots.iter().copied().filter(|packed| *packed != EMPTY) {
+            assert_ne!(packed, EMPTY);
+            found.push((packed & index.idx_mask) - 1);
+        }
+        found.sort_unstable();
+        assert_eq!(found, vec![0, 1, 2]);
+        assert_eq!(index.bytes(), index.slots.len() * 4 + index.offs.len() * 4);
     }
 }
