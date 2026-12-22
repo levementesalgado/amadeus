@@ -183,3 +183,11 @@ regras. Pares mínimos estão em tamanho inicial. Sondas são de
 desenvolvimento. Held-out confirmatório depende de manifesto e lista de
 documentos ligando treino, desenvolvimento e held-out aos artefatos
 medidos. Nenhuma decisão de padrão sai desta fase.
+
+## Mecanismo opt-in
+
+Diagnóstico de massa, realização por lex e morph, explore por etapa,
+parâmetros por etapa, mistura T2 multi-hop, reset de geração e shards
+hierárquicos opt-in estão documentados em `docs/MECANISMO_OPTIN.md`.
+Nenhuma dessas flags muda o padrão científico nem usa o pacote cego para
+ajuste.
