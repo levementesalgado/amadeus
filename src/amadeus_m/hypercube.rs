@@ -471,22 +471,22 @@ impl HyperCube {
         }
     }
 
+    fn pack_tokens(tokens: &[Token7], clause_depths: &[u8], mask: u32) -> Vec<u128> {
+        tokens
+            .iter()
+            .enumerate()
+            .map(|(j, token)| {
+                pack8d_masked(token, clause_depths.get(j).copied().unwrap_or(0), mask)
+            })
+            .collect()
+    }
+
     pub fn train(&mut self, tokens: &[Token7], clause_depths: &[u8]) {
         if tokens.is_empty() { return; }
-        // Pre-computar contextos para treino EM posterior
+        // Empacota cada token uma vez. O contexto de ordem n na posição i
+        // é a fatia packed[i - n..i], sem vetor por posição e ordem.
         let mask = self.dim_mask;
-        let mut ctx_cache: Vec<Vec<Vec<u128>>> = Vec::with_capacity(tokens.len());
-        for i in 0..tokens.len() {
-            let max_n = self.order.min(i);
-            let mut ctxs = Vec::with_capacity(max_n);
-            for n in 1..=max_n {
-                let ctx: Vec<u128> = (i - n..i)
-                    .map(|j| pack8d_masked(&tokens[j], clause_depths.get(j).copied().unwrap_or(0), mask))
-                    .collect();
-                ctxs.push(ctx);
-            }
-            ctx_cache.push(ctxs);
-        }
+        let packed = Self::pack_tokens(tokens, clause_depths, mask);
         for i in 0..tokens.len() {
             let t = &tokens[i];
             let lex = t.lex;
@@ -497,9 +497,8 @@ impl HyperCube {
             self.total_lex += 1.0;
 
             let max_n = self.order.min(i);
-            for n in 0..max_n {
-                let ctx = &ctx_cache[i][n];
-                let k = chave(ctx);
+            for n in 1..=max_n {
+                let k = chave(&packed[i - n..i]);
                 if self.spill_enabled {
                     self.pending.add(k, lex, 1.0);
                 } else {
@@ -510,7 +509,7 @@ impl HyperCube {
 
         // EM: aprender lambdas dos dados (somente se não congelados, Fase 1)
         if !self.freeze_lambda {
-            self.em_train_lambdas(&tokens, &ctx_cache);
+            self.em_train_lambdas(tokens, &packed);
         }
 
         // Descarrega quando o lote pendente passa do limite. Sem isso, `pending`
@@ -520,7 +519,7 @@ impl HyperCube {
         }
     }
 
-    fn em_train_lambdas(&mut self, tokens: &[Token7], ctx_cache: &[Vec<Vec<u128>>]) {
+    fn em_train_lambdas(&mut self, tokens: &[Token7], packed: &[u128]) {
         // EM com normalização por oportunidade e piso Dirichlet — evita o
         // colapso lambda[0]=1.0 investigado em docs/TODO_lambda.md.
         // Sem isso, ordens altas são penalizadas duas vezes: (1) só aparecem
@@ -535,17 +534,18 @@ impl HyperCube {
         let mut opp = vec![0.0f64; order];
         let smooth = 1e-10;
 
+        let mut probs = vec![0.0f64; order];
         for i in 1..tokens.len() {
             let lex = tokens[i].lex;
             let max_n = order.min(i);
             if max_n == 0 { continue; }
 
-            let mut probs = vec![0.0f64; order];
+            probs.fill(0.0);
             for n in 0..max_n {
                 // Via lookup_ctx: no modo spill os contadores estão em `pending`
                 // ou em shards, não em `table`. Ler `table` direto daria
                 // probs=0 e deixaria os lambdas no valor inicial.
-                if let Some(view) = self.lookup_ctx(&ctx_cache[i][n]) {
+                if let Some(view) = self.lookup_ctx(&packed[i - n - 1..i]) {
                     let total = view.sum.max(1.0);
                     probs[n] = (view.get(lex).unwrap_or(0.0) / total) as f64;
                 }
@@ -602,39 +602,28 @@ impl HyperCube {
         let order = self.order;
         if order == 0 || held.is_empty() { return; }
         let mask = self.dim_mask;
-        // Pré-computa contextos de cada sequência uma vez.
-        let mut caches: Vec<Vec<Vec<Vec<u128>>>> = Vec::with_capacity(held.len());
-        for (tokens, depths) in held {
-            let mut ctx_cache: Vec<Vec<Vec<u128>>> = Vec::with_capacity(tokens.len());
-            for i in 0..tokens.len() {
-                let max_n = order.min(i);
-                let mut ctxs = Vec::with_capacity(max_n);
-                for n in 1..=max_n {
-                    let ctx: Vec<u128> = (i - n..i)
-                        .map(|j| pack8d_masked(&tokens[j], depths.get(j).copied().unwrap_or(0), mask))
-                        .collect();
-                    ctxs.push(ctx);
-                }
-                ctx_cache.push(ctxs);
-            }
-            caches.push(ctx_cache);
-        }
+        // Empacota cada sequência uma vez e reutiliza fatias nas iterações.
+        let packed_seqs: Vec<Vec<u128>> = held
+            .iter()
+            .map(|(tokens, depths)| Self::pack_tokens(tokens, depths, mask))
+            .collect();
 
         let mut gamma_sum = vec![0.0f64; order];
         let mut opp = vec![0.0f64; order];
         let smooth = 1e-10;
+        let mut probs = vec![0.0f64; order];
         for _ in 0..iters.max(1) {
             gamma_sum.iter_mut().for_each(|g| *g = 0.0);
             opp.iter_mut().for_each(|o| *o = 0.0);
             for (seq_idx, (tokens, _depths)) in held.iter().enumerate() {
-                let ctx_cache = &caches[seq_idx];
+                let packed = &packed_seqs[seq_idx];
                 for i in 1..tokens.len() {
                     let lex = tokens[i].lex;
                     let max_n = order.min(i);
                     if max_n == 0 { continue; }
-                    let mut probs = vec![0.0f64; order];
+                    probs.fill(0.0);
                     for n in 0..max_n {
-                        if let Some(view) = self.lookup_ctx(&ctx_cache[i][n]) {
+                        if let Some(view) = self.lookup_ctx(&packed[i - n - 1..i]) {
                             let total = view.sum.max(1.0);
                             probs[n] = (view.get(lex).unwrap_or(0.0) / total) as f64;
                         }
@@ -698,37 +687,27 @@ impl HyperCube {
         if order == 0 || held.is_empty() { return; }
         self.lambdas_by_band = Some([self.lambda.clone(), self.lambda.clone(), self.lambda.clone()]);
         let mask = self.dim_mask;
-        // Pré-computa contextos uma vez.
-        let mut caches: Vec<Vec<Vec<Vec<u128>>>> = Vec::with_capacity(held.len());
-        for (tokens, depths) in held {
-            let mut ctx_cache: Vec<Vec<Vec<u128>>> = Vec::with_capacity(tokens.len());
-            for i in 0..tokens.len() {
-                let max_n = order.min(i);
-                let mut ctxs = Vec::with_capacity(max_n);
-                for n in 1..=max_n {
-                    let ctx: Vec<u128> = (i - n..i)
-                        .map(|j| pack8d_masked(&tokens[j], depths.get(j).copied().unwrap_or(0), mask))
-                        .collect();
-                    ctxs.push(ctx);
-                }
-                ctx_cache.push(ctxs);
-            }
-            caches.push(ctx_cache);
-        }
+        // Empacota cada sequência uma vez e reutiliza fatias nas iterações.
+        let packed_seqs: Vec<Vec<u128>> = held
+            .iter()
+            .map(|(tokens, depths)| Self::pack_tokens(tokens, depths, mask))
+            .collect();
         let smooth = 1e-10;
+        let mut probs = vec![0.0f64; order];
+        let mut cur = vec![0.0f32; order];
         for _ in 0..iters.max(1) {
             let mut gamma = [vec![0.0f64; order], vec![0.0f64; order], vec![0.0f64; order]];
             let mut opp = [vec![0.0f64; order], vec![0.0f64; order], vec![0.0f64; order]];
             for (seq_idx, (tokens, _)) in held.iter().enumerate() {
-                let ctx_cache = &caches[seq_idx];
+                let packed = &packed_seqs[seq_idx];
                 for i in 1..tokens.len() {
                     let lex = tokens[i].lex;
                     let b = Self::band_of(self.unigram.get(&lex).copied().unwrap_or(0.0));
                     let max_n = order.min(i);
                     if max_n == 0 { continue; }
-                    let mut probs = vec![0.0f64; order];
+                    probs.fill(0.0);
                     for n in 0..max_n {
-                        if let Some(view) = self.lookup_ctx(&ctx_cache[i][n]) {
+                        if let Some(view) = self.lookup_ctx(&packed[i - n - 1..i]) {
                             let total = view.sum.max(1.0);
                             probs[n] = (view.get(lex).unwrap_or(0.0) / total) as f64;
                         }
@@ -736,7 +715,7 @@ impl HyperCube {
                     let pu = if self.total_lex > 0.0 {
                         (self.unigram.get(&lex).copied().unwrap_or(0.0) / self.total_lex) as f64
                     } else { 0.0 };
-                    let cur = self.lambdas_by_band.as_ref().unwrap()[b].clone();
+                    cur.copy_from_slice(&self.lambdas_by_band.as_ref().unwrap()[b]);
                     let mut numerator = 0.0f64;
                     for n in 0..order { numerator += cur[n] as f64 * probs[n]; }
                     numerator += self.unigram_weight as f64 * pu;
@@ -775,12 +754,7 @@ impl HyperCube {
     /// Extrai o cálculo de `sample_lex_modulated` para `prob_lex` medir a
     /// probabilidade do token dourado sem amostrar (Fase 0).
     pub fn lex_dist(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
-        let base = self.dist_raw(history, clause_depths, graph, alpha);
-        let sum: f32 = base.values().sum();
-        if sum <= 0.0 {
-            return HashMap::new();
-        }
-        base.into_iter().map(|(k, v)| (k, v / sum)).collect()
+        Self::normalize_dist(self.dist_raw(history, clause_depths, graph, alpha))
     }
 
     /// Probabilidade do lex alvo dado o histórico (0..1), sem temperatura.
@@ -886,7 +860,7 @@ impl HyperCube {
         (ll, n)
     }
 
-    fn dist_raw(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
+    pub(crate) fn dist_raw(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
         let mut dist: HashMap<u32, f32> = HashMap::new();
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
@@ -1000,8 +974,29 @@ impl HyperCube {
         dist
     }
 
+    /// Normaliza uma distribuição crua no lugar.
+    ///
+    /// Cada valor é dividido pelo total em `f32`. A ordem da soma é a do
+    /// mapa recebido; contra um mapa reconstruído, o total pode diferir em
+    /// ulp, sem mudar a distribuição além desse arredondamento.
+    pub(crate) fn normalize_dist(mut dist: HashMap<u32, f32>) -> HashMap<u32, f32> {
+        let sum: f32 = dist.values().sum();
+        if sum <= 0.0 {
+            return HashMap::new();
+        }
+        for value in dist.values_mut() {
+            *value /= sum;
+        }
+        dist
+    }
+
     pub fn sample_lex_modulated(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng, graph: Option<&HashMap<u32, u32>>, alpha: f32) -> u32 {
         let dist = self.dist_raw(history, clause_depths, graph, alpha);
+        self.sample_from_dist(&dist, temp, explore, rng)
+    }
+
+    /// Amostra de uma distribuição crua já montada, sem reconstruí-la.
+    pub(crate) fn sample_from_dist(&self, dist: &HashMap<u32, f32>, temp: f32, explore: f32, rng: &mut fastrand::Rng) -> u32 {
 
         if dist.is_empty() { return 0; }
 
@@ -1026,7 +1021,7 @@ impl HyperCube {
         let top_p = self.top_p;
         let mut sum = 0.0f64;
         let mut probs: Vec<(u32, f64)> = Vec::new();
-        for (&lx, &prob) in &dist {
+        for (&lx, &prob) in dist {
             // Tempera por faixa (Fase 5, item 3): frequentes mais
             // determinísticos, raros mais exploratórios. Só geração.
             let tc = if t_band {
@@ -1084,18 +1079,16 @@ impl HyperCube {
     }
 
     pub fn reinforce(&mut self, tokens: &[Token7], clause_depths: &[u8], delta: f32) {
-        let mask = self.dim_mask;
+        let packed = Self::pack_tokens(tokens, clause_depths, self.dim_mask);
         for i in 1..tokens.len() {
             let t = &tokens[i];
             let max_n = self.order.min(i);
             for n in 1..=max_n {
-                let ctx: Vec<u128> = (i - n..i)
-                    .map(|j| pack8d_masked(&tokens[j], clause_depths.get(j).copied().unwrap_or(0), mask))
-                    .collect();
+                let ctx = &packed[i - n..i];
                 // `reinforce` escreve. Shards são imutáveis em inferência, então
                 // no modo spill aplicamos o delta em `pending` e ele vai para o
                 // próximo flush — o shard já gravado não é reescrito.
-                let k = chave(&ctx);
+                let k = chave(ctx);
                 if self.spill_enabled {
                     self.pending.add(k, t.lex, delta);
                 } else {
@@ -1229,6 +1222,62 @@ impl HyperCube {
             let k = u32::from_le_bytes(data[*off..*off+4].try_into().unwrap()); *off += 4;
             let v = f32::from_le_bytes(data[*off..*off+4].try_into().unwrap()); *off += 4;
             unigram.insert(k, v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_otimizacao {
+    use super::*;
+
+    #[test]
+    fn normalize_dist_preserva_bits_da_divisao() {
+        let dist: HashMap<u32, f32> = [(3, 0.125), (1, 2.5), (9, 7.25), (2, 0.0)]
+            .into_iter()
+            .collect();
+        let sum: f32 = dist.values().sum();
+        let expected: HashMap<u32, u32> = dist
+            .iter()
+            .map(|(&k, &v)| (k, (v / sum).to_bits()))
+            .collect();
+        let got = HyperCube::normalize_dist(dist);
+        assert_eq!(got.len(), expected.len());
+        for (k, bits) in expected {
+            assert_eq!(got[&k].to_bits(), bits);
+        }
+        assert!(HyperCube::normalize_dist(HashMap::new()).is_empty());
+        assert!(HyperCube::normalize_dist([(1, 0.0)].into_iter().collect()).is_empty());
+    }
+
+    #[test]
+    fn reuso_da_distribuicao_preserva_escolha_e_rng() {
+        let toks: Vec<Token7> = (0..80)
+            .map(|i| Token7::new((i % 7 + 1) as u32, 0))
+            .collect();
+        let depths = vec![0u8; toks.len()];
+        let mut cube = HyperCube::new(4);
+        cube.train(&toks, &depths);
+        cube.top_p = 0.9;
+        for explore in [0.0, 0.5] {
+            for seed in [1u64, 7, 42, 999] {
+                let mut rng_a = fastrand::Rng::with_seed(seed);
+                let a = cube.sample_lex_modulated(
+                    &toks[..40], &depths[..40], 0.8, explore, &mut rng_a, None, 0.0,
+                );
+                let dist = cube.dist_raw(&toks[..40], &depths[..40], None, 0.0);
+                let mut rng_b = fastrand::Rng::with_seed(seed);
+                let b = cube.sample_from_dist(&dist, 0.8, explore, &mut rng_b);
+                assert_eq!(a, b, "explore={explore} seed={seed}");
+                assert_eq!(rng_a.u64(..), rng_b.u64(..));
+            }
+        }
+        let raw = cube.dist_raw(&toks[..40], &depths[..40], None, 0.0);
+        let normalized = HyperCube::normalize_dist(raw.clone());
+        let lex_dist = cube.lex_dist(&toks[..40], &depths[..40], None, 0.0);
+        assert_eq!(normalized.len(), lex_dist.len());
+        for (lex, value) in normalized {
+            let other = lex_dist[&lex];
+            assert!((value - other).abs() <= f32::EPSILON.max(value.abs() * 1e-6));
         }
     }
 }

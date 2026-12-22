@@ -30,6 +30,22 @@ impl ViewSpec {
     pub fn mix() -> Self { Self { name: "mix".into(), order: 4, dim_mask: DIM_LEX | DIM_MORPH, weight: 1.0 } }
 }
 
+/// Blob fatorado persistido, ainda não parseado.
+///
+/// O `Mmap` é dono do mapeamento do GGUF inteiro. Guardar o mapeamento, em
+/// vez de reabrir por caminho, impede misturar visões de outra versão do
+/// arquivo se ele for substituído entre load e primeiro uso.
+pub struct DeferredFactored {
+    pub mmap: memmap2::Mmap,
+    pub views: [Option<DeferredBlob>; 3],
+}
+
+/// Localização e shape original de uma visão fatorada no GGUF.
+pub struct DeferredBlob {
+    pub range: std::ops::Range<usize>,
+    pub shape: Vec<u64>,
+}
+
 pub struct FactoredCube {
     pub views: Vec<HyperCube>,
     pub weights: Vec<f32>,
