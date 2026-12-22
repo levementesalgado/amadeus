@@ -63,6 +63,8 @@ struct Cfg {
     ctx: f64,
     /// Usa o cubo fatorado como contexto no modo SNN (`--snn-fatorado`).
     snn_fatorado: bool,
+    /// Decodificação restrita ao suporte de ordem 2 (`--restrito`).
+    restrito: bool,
     prompt: String,
 }
 
@@ -87,12 +89,13 @@ fn uso() -> ! {
          \n\
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
          \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
-         \x20      --continuar  --top-p P  --ctx W  --snn-fatorado  --verboso\n\
+         \x20      --continuar  --top-p P  --ctx W  --snn-fatorado  --restrito  --verboso\n\
          \n\
          --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
          \x20        dentro do suporte coeso. 0 = coesão pura (padrão).\n\
          --snn-fatorado: usa o cubo fatorado como contexto no modo SNN\n\
-         \x20        (peso 1), em vez do CUBO clause do --ctx."
+         \x20        (peso 1), em vez do CUBO clause do --ctx.\n\
+         --restrito: só aceita transições existentes no contexto de ordem 2"
     );
     std::process::exit(2);
 }
@@ -114,6 +117,7 @@ fn parse_args() -> Cfg {
         top_p: 0.0,
         ctx: 0.0,
         snn_fatorado: false,
+        restrito: false,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -139,6 +143,7 @@ fn parse_args() -> Cfg {
             "--continuar" => cfg.continuar = true,
             "--top-p" => cfg.top_p = val("--top-p").parse().unwrap_or(0.0),
             "--snn-fatorado" => cfg.snn_fatorado = true,
+            "--restrito" => cfg.restrito = true,
             "--ctx" => {
                 cfg.ctx = val("--ctx").parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0)
             }
@@ -523,6 +528,30 @@ fn diagnostico_bigramas(g: &TripleGrammar, lexico: &Lexico, seqs: &[Vec<Token7>]
             g.snn_mantidos as f64 / g.snn_passos as f64 * 100.0
         );
     }
+    // Morfologia dos tokens vs a canônica da forma no léxico. A chave do
+    // CUBO usa MORPH: se o T2 amostra flexão diferente da do Compiler no
+    // treino, o contexto deixa de casar mesmo com o lexema certo.
+    let mut m_ok = 0usize;
+    let mut m_tot = 0usize;
+    for seq in seqs {
+        for t in seq {
+            if t.lex == 0 || t.lex == LEX_UNK {
+                continue;
+            }
+            let Some(forma) = g.lex_forms.get(t.lex as usize) else { continue };
+            let Some(&(_, canon)) = g.form_to_id.get(&forma.to_lowercase()) else { continue };
+            m_tot += 1;
+            if (t.morph & !SUB_MORPH_CONT) == (canon & !SUB_MORPH_CONT) {
+                m_ok += 1;
+            }
+        }
+    }
+    if m_tot > 0 {
+        println!(
+            "  morph canônico: {m_ok}/{m_tot} ({:.1}%)",
+            m_ok as f64 / m_tot as f64 * 100.0
+        );
+    }
 }
 
 fn main() {
@@ -545,6 +574,7 @@ fn main() {
     g.hier.clause.top_p = cfg.top_p;
     g.snn_ctx_weight = cfg.ctx;
     g.snn_factored = cfg.snn_fatorado;
+    g.restrito = cfg.restrito;
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
 

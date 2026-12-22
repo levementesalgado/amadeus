@@ -101,6 +101,7 @@ flowchart TD
 | `dual_loader.rs`, `embedding_compressor.rs` | importar embeddings de GGUF externo para GRAPH |
 | `train_wikipedia` | pipeline de treino completo (Fases 1–12) |
 | `gerar` | geração, métricas de densidade/lastro, `--continuar`, `--top-p` |
+| `chat` | conversa interativa (histórico em memória, só inferência; nunca treina/salva) |
 | `mede_fase0` | PPL held-out no clone controlado, ablações, fumaça |
 | `mede_contexto` | acerto de contexto do CUBO `clause` por ordem, em n-gramas do corpus |
 | `gerar` (com `AMADEUS_DIAG=1`) | taxa por ordem, bigramas gerados vs corpus, controle e aderência do modo SNN |
@@ -411,6 +412,9 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
 | `AMADEUS_DIAG_ARQUIVOS` | 300 | arquivos lidos pelo diagnóstico de bigramas |
 | `AMADEUS_SNN_CTX` | 0 | peso do contexto no modo SNN (0 a 1); equivalente a `gerar --ctx W` |
 | `AMADEUS_SNN_FATORADO` | desligado | usa o cubo fatorado como contexto no modo SNN; equivalente a `gerar --snn-fatorado` |
+| `AMADEUS_MORPH_CANONICO` | desligado | usa a morfologia canônica da forma em vez da amostrada pelo T2 (medido: não melhora o contexto) |
+| `AMADEUS_RESTRITO` | desligado | decodificação restrita: só aceita transições do contexto de ordem 2 (`gerar --restrito`) |
+| `AMADEUS_INSTRUCT` | desligado | modelo instruct do Ollama no `chat` (liga o modo híbrido) |
 | `AMADEUS_FILTRO_RUIDO` | desligado | descarta sentenças dominadas por números/código/markup no treino (`corpus.rs`) |
 
 ## 10. Lacunas e dívida técnica

@@ -214,6 +214,56 @@ avaliação subjetiva do texto. A hipótese de promover a cascata a padrão
 foi rejeitada por dominância (18% a 22% de bigramas, abaixo do `--ctx 1.0`
 nos dois modelos).
 
+## 10. A morfologia gerada diverge da canônica, mas não é o gargalo (2026-12-17)
+
+O `gerar` ganhou um contador de **morph canônico**: para cada token gerado,
+compara o `morph` do token com o `(id, morph)` que o léxico do GGUF guarda
+para a forma de superfície. No v11, 22% a 44% dos tokens não batem.
+
+Hipótese: como a chave do CUBO inclui `MORPH`, forçar a morfologia canônica
+deveria recuperar contextos de ordem alta. Implementado opt-in
+(`AMADEUS_MORPH_CANONICO=1`) e medido com o mesmo prompt/semente
+(`bom dia`, n=30, seed 7):
+
+| modo | morph canônico | ordem 2 | bigramas no corpus |
+|---|---|---|---|
+| SNN puro | 78,1% → 90,6% | 9,4% → **2,6%** | 0% → 0% |
+| `--ctx 1.0` | 56,2% → 71,9% | 41,3% → **30,6%** | 20,0% → 26,7% |
+| `--snn-fatorado` | 71,9% → 78,1% | 63,6% → **40,0%** | 16,7% → 16,7% |
+
+A morfologia realmente diverge (confirma a suspeita), mas corrigi-la **não**
+melhora o acerto de contexto: a ordem 3 continua em ~0% e a ordem 2 piora na
+maioria dos modos. É o mesmo veredito do v12: o problema é a **sequência de
+lexemas gerada**, que não é um caminho existente na tabela treinada, não a
+codificação da chave. Fica opt-in e default desligado.
+
+## 11. Decodificação restrita: uma iteração, critério não atingido (2026-12-17)
+
+Plano da Fase 1: impedir que a geração saia do suporte treinado. Implementado
+`--restrito` (`AMADEUS_RESTRITO=1`): se o candidato não existe no contexto
+exato do último token, amostra um que exista (proporcional à contagem), e
+prefere candidatos cujo par com o anterior também tenha contexto.
+
+Prompt `bom dia`, v11, n=30, seed 7:
+
+| modo | ordem 2 | ordem 3 | bigramas no corpus | rara/seq |
+|---|---:|---:|---:|---:|
+| SNN puro | 9,4% | 0% | 0% | 13 |
+| `--restrito` | 9,1% | 0% | 4,2% | 7 |
+| `--ctx 1.0` | 41,3% | 0% | 20,0% | — |
+| `--restrito --ctx 1.0` | 39,6% | **23,5%** | **35,3%** | 0 |
+| `--snn-fatorado` | 63,6% | 3,1% | 16,7% | 0–1 |
+| `--restrito --snn-fatorado` | 19,4% | 3,3% | 12,0% | 1 |
+
+Leitura: a restrição só recupera ordens altas quando combinada com `--ctx 1.0`
+(ordem 3 sai de 0% para 23,5%, ordem 4 14,3%), porque é o único modo em que a
+distribuição do CUBO governa a escolha. Mesmo assim não bate o critério de
+parada do plano (ordem 2 ≥ 90%, bigramas ≥ 60%): o par (anterior, candidato)
+frequentemente não existe na tabela, mesmo com o candidato dentro do contexto
+do anterior. A tabela não tem o caminho para prompts arbitrários; insistir em
+amostragem não resolve. Próxima rota do plano: híbrido com modelo instruct ou
+corpus de diálogo.
+
 **Variante fatorada (`--snn-fatorado`).** Usa o cubo fatorado como
 distribuição de contexto no mesmo produto de especialistas. No v11, com
 o mesmo prompt/semente (`n=40`, 2 repetições), o acerto de ordem 2 subiu

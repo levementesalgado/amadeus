@@ -134,6 +134,12 @@ puro; a diferença é a segunda avaliação da distribuição.
   prompts não foi estimada.
 - A aderência ao corpus é medida no corpus de treino (em amostra), não em
   held-out. Ela mede reprodução de transições, não generalização.
+- **Teste fora do tema (2026-12-17):** com o prompt conversacional
+  `bom dia`, os quatro modos divergem já na terceira palavra e despejam
+  fragmentos do corpus (anos, ISBN, `q\d+`). Consulta ao CUBO: SNN
+  12,99%, SNN+fatorado 20,15%, `--ctx 1.0` 17,62%, cascata 4,37%. A
+  taxa de bigramas mede reprodução do treinamento, não resposta à
+  pergunta.
 - A métrica de bigramas favorece palavras funcionais frequentes; não mede
   coerência global nem factualidade.
 - O `--ctx 1.0` mantém o filtro morfológico apenas pelo suporte coeso; a
