@@ -810,15 +810,35 @@ def comando_equivalencia(args: argparse.Namespace) -> int:
     recusar_cego(args.bin, args.bin_base, args.modelo, args.saida_json)
     pre = carregar_pre_registro()
     prompts = carregar_prompts(pre)[:12]
-    modos = [
+    todos_modos = [
         ("snn_pura", []),
         ("ctx_1_0", ["--ctx", "1.0"]),
         ("cascata", ["--sem-snn"]),
         ("snn_fatorado", ["--snn-fatorado"]),
         ("duas_fases", ["--sem-snn", "--dois-fases"]),
     ]
+    if args.modos:
+        pedidos = {item.strip() for item in args.modos.split(",") if item.strip()}
+        modos = [item for item in todos_modos if item[0] in pedidos]
+        if len(modos) != len(pedidos):
+            raise ValueError(f"modo de equivalencia desconhecido: {args.modos}")
+    else:
+        modos = todos_modos
     ambiente, removidas = ambiente_limpo()
-    tarefas = [(modo, args_modo, prompt) for modo, args_modo in modos for prompt in prompts]
+    existentes = []
+    chaves_existentes = set()
+    if args.retomar and args.saida_json.exists():
+        anterior = json.loads(args.saida_json.read_text(encoding="utf-8"))
+        for registro in anterior.get("registros", []):
+            if all(saida["retorno"] == 0 and saida["texto"] for saida in registro["saidas"].values()):
+                existentes.append(registro)
+                chaves_existentes.add((registro["modo"], registro["prompt_id"]))
+    tarefas = [
+        (modo, args_modo, prompt)
+        for modo, args_modo in modos
+        for prompt in prompts
+        if (modo, prompt["id"]) not in chaves_existentes
+    ]
 
     def executar(tarefa):
         modo, args_modo, prompt = tarefa
@@ -865,11 +885,20 @@ def comando_equivalencia(args: argparse.Namespace) -> int:
         }
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.trabalhadores) as executor:
-        registros = list(executor.map(executar, tarefas))
+        novos = list(executor.map(executar, tarefas))
+    registros_por_chave = {(r["modo"], r["prompt_id"]): r for r in existentes}
+    for registro in novos:
+        registros_por_chave[(registro["modo"], registro["prompt_id"])] = registro
+    ordem_modos = {modo: indice for indice, (modo, _args) in enumerate(todos_modos)}
+    ordem_prompts = {prompt["id"]: indice for indice, prompt in enumerate(prompts)}
+    registros = sorted(
+        registros_por_chave.values(),
+        key=lambda r: (ordem_modos.get(r["modo"], 99), ordem_prompts.get(r["prompt_id"], 99)),
+    )
     for registro in registros:
         print(f"equivalencia {registro['modo']} {registro['prompt_id']}", flush=True)
     resumo = {}
-    for modo, _args_modo in modos:
+    for modo, _args_modo in todos_modos:
         itens = [item for item in registros if item["modo"] == modo]
         resumo[modo] = {
             "prompts": len(itens),
@@ -933,6 +962,8 @@ def main() -> int:
     p.add_argument("--shards", type=Path, required=True)
     p.add_argument("--saida-json", type=Path, required=True)
     p.add_argument("--trabalhadores", type=int, default=1)
+    p.add_argument("--modos", default="")
+    p.add_argument("--retomar", action="store_true")
     p.set_defaults(func=comando_equivalencia)
 
     args = parser.parse_args()
