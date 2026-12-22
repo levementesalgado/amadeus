@@ -330,7 +330,19 @@ impl HyperCube {
     /// um GGUF com spill: o blob guarda os contextos recentes e os shards
     /// guardam os já descarregados. Os dois precisam ser consultados.
     pub fn attach_shards(&mut self, dir: impl AsRef<std::path::Path>) -> std::io::Result<usize> {
-        let store = crate::amadeus_m::shard::ShardStore::open_dir(dir)?;
+        self.attach_shards_prefixado(dir, "")
+    }
+
+    /// Como `attach_shards`, para um nível prefixado como sentence,
+    /// paragraph ou text. Religar esses níveis é opt-in de quem chama,
+    /// porque contextos descarregados voltam a influenciar a geração em
+    /// cascata.
+    pub fn attach_shards_prefixado(
+        &mut self,
+        dir: impl AsRef<std::path::Path>,
+        prefixo: impl Into<String>,
+    ) -> std::io::Result<usize> {
+        let store = crate::amadeus_m::shard::ShardStore::open_dir_prefixado(dir, prefixo)?;
         let n = store.total_contexts();
         if n > 0 {
             self.shards = Some(store);
@@ -363,12 +375,18 @@ impl HyperCube {
         Ok(Some(path))
     }
 
-    /// Busca um contexto: `pending` primeiro (dados mais recentes, somados aos
-    /// antigos), depois shards, depois `table`.
+    /// Busca um contexto com a semântica atual de duplicata, que é
+    /// mista e está caracterizada em `docs/FORMATO_PERSISTENCIA.md`:
     ///
-    /// A ordem importa: um contexto pode existir num shard antigo e ter sido
-    /// retreinado depois. Se o shard ganhasse, o treino recente seria
-    /// silenciosamente ignorado.
+    /// Com `pending`: soma `pending` com o primeiro shard que acerta, ou
+    /// com `table` quando não há store de shards. Se há store, `table`
+    /// não entra na soma mesmo tendo o mesmo contexto.
+    /// Sem `pending`: o primeiro shard que acerta vence inteiro e
+    /// `table` só é consultada em miss de todos os shards. Entre shards,
+    /// o primeiro acerto vence, sem soma entre eles.
+    ///
+    /// Somar todas as fontes mudaria a distribuição e exige experimento.
+    /// Esta função preserva o comportamento histórico de propósito.
     ///
     /// Devolve uma visão emprestada. O merge pendente+antigo usa `scratch`,
     /// reutilizado entre chamadas: não há alocação por consulta.

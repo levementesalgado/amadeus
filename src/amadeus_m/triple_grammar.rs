@@ -4,7 +4,19 @@ use crate::amadeus_m::token7::Token7;
 use crate::amadeus_m::syntax::assign_dependencies;
 use crate::amadeus_m::hierarchical::HierarchicalCubo;
 
-const FORMAT_VERSION: u32 = 5; // v5: lex 24 bits, unigram linear, lexicon.all (Fase 1)
+/// Versão do `.bin` compacto. Separada da versão do GGUF: o layout do
+/// `.bin` não mudou quando o GGUF corrigiu os shapes na v6.
+const BIN_FORMAT_VERSION: u32 = 5; // v5: lex 24 bits, unigram linear, lexicon.all (Fase 1)
+/// Versão gravada em `amadeus.format_version` nos GGUF novos.
+/// v6 corrige três divergências da v5 sem mudar o conteúdo lógico:
+/// `lexicon.forms` passa a registro de 32 bytes com shape `[n, 8]`
+/// verdadeiro, `lexicon.roots` conta também as raízes vazias no shape e
+/// `t2.class.data` usa 4 colunas, que é o registro real de 16 bytes.
+/// Arquivos v5 continuam lidos com a semântica antiga por padrão. Ver
+/// `docs/FORMATO_PERSISTENCIA.md`.
+const GGUF_FORMAT_VERSION: u32 = 6;
+/// Última versão com shapes divergentes. Ausência do KV conta como legado.
+const GGUF_FORMAT_VERSION_LEGADO: u32 = 5;
 /// Versão do blob do CUBO. v2 = chave u64 canônico (antes v1 usava Vec<u128>).
 const CUBO_BLOB_VERSION: u32 = 2;
 
@@ -64,10 +76,6 @@ impl<W: std::io::Write> StreamWriter<W> {
         }
         self.scratch.extend_from_slice(bytes);
         Ok(())
-    }
-
-    fn stage_u16(&mut self, value: u16) -> std::io::Result<()> {
-        self.stage_bytes(&value.to_le_bytes())
     }
 
     fn stage_u32(&mut self, value: u32) -> std::io::Result<()> {
@@ -330,6 +338,19 @@ pub struct TripleGrammar {
     /// Decodificação restrita: só aceita transições que existam no contexto
     /// de ordem 2 da tabela treinada. `AMADEUS_RESTRITO=1`.
     pub restrito: bool,
+    /// Opt-in desligado por padrão: no `load_gguf`, religa também os
+    /// shards prefixados de sentence, paragraph e text que estiverem em
+    /// `shard_dir`. O padrão histórico religa só o clause canônico.
+    /// Ligar muda a geração em cascata quando há contextos descarregados
+    /// nesses níveis, porque eles voltam a ser consultados. A decisão de
+    /// promover isso a padrão é científica e não foi tomada.
+    pub hier_shards_opt_in: bool,
+    /// Opt-in desligado por padrão: em GGUF legado (v5 ou sem versão),
+    /// recupera o registro final de `t2.class.data` que o shape antigo
+    /// truncava, lendo a seção até o próximo tensor. O padrão preserva a
+    /// leitura histórica dos artefatos existentes, inclusive os já
+    /// avaliados. Ligar muda a distribuição de concordância carregada.
+    pub recuperar_t2_class_legado: bool,
 }
 
 impl TripleGrammar {
@@ -379,7 +400,31 @@ impl TripleGrammar {
             snn_factored: std::env::var("AMADEUS_SNN_FATORADO").is_ok_and(|v| v == "1"),
             morph_canonico: std::env::var("AMADEUS_MORPH_CANONICO").is_ok_and(|v| v == "1"),
             restrito: std::env::var("AMADEUS_RESTRITO").is_ok_and(|v| v == "1"),
+            hier_shards_opt_in: false,
+            recuperar_t2_class_legado: false,
         }
+    }
+
+    /// Religa os shards dos quatro níveis hierárquicos a partir de um
+    /// diretório de spill, sem descartar os blobs já carregados. Devolve
+    /// quantos contextos foram anexados em clause, sentence, paragraph e
+    /// text, nessa ordem.
+    ///
+    /// Isto é opt-in explícito. O `load_gguf` padrão religa só o clause.
+    /// Chamar este método reativa contextos descarregados dos outros
+    /// níveis e pode mudar a geração em cascata. Use para experimento ou
+    /// diagnóstico, não como padrão silencioso.
+    pub fn attach_hier_shards(
+        &mut self,
+        dir: impl AsRef<std::path::Path>,
+    ) -> std::io::Result<[usize; 4]> {
+        let dir = dir.as_ref();
+        Ok([
+            self.hier.clause.attach_shards(dir)?,
+            self.hier.sentence.attach_shards_prefixado(dir, "sentence")?,
+            self.hier.paragraph.attach_shards_prefixado(dir, "paragraph")?,
+            self.hier.text.attach_shards_prefixado(dir, "text")?,
+        ])
     }
 
     /// Há fatorado materializado ou persistido aguardando parse.
@@ -1837,7 +1882,7 @@ impl TripleGrammar {
 
     pub fn save(&self, path: &str) -> std::io::Result<()> {
         let mut data = Vec::new();
-        data.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        data.extend_from_slice(&BIN_FORMAT_VERSION.to_le_bytes());
         data.extend_from_slice(&(self.syntax_order as u32).to_le_bytes());
         data.extend_from_slice(&self.temperature.to_le_bytes());
         data.extend_from_slice(&self.exploration_rate.to_le_bytes());
@@ -1873,9 +1918,9 @@ impl TripleGrammar {
 
         let version = u32::from_le_bytes(data[off..off+4].try_into().unwrap());
         off += 4;
-        if version != FORMAT_VERSION {
+        if version != BIN_FORMAT_VERSION {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                format!("formato {} incompatível (esperado {})", version, FORMAT_VERSION)));
+                format!("formato {} incompatível (esperado {})", version, BIN_FORMAT_VERSION)));
         }
 
         self.syntax_order = u32::from_le_bytes(data[off..off+4].try_into().unwrap()) as usize;
@@ -2206,9 +2251,10 @@ impl TripleGrammar {
     /// A escrita é sequencial: primeiro um plano com nome, tamanho exato e
     /// shape de cada seção, depois a serialização direta em um temporário no
     /// mesmo diretório, com verificação de bytes por seção, sync e rename
-    /// atômico. Nenhum blob de seção é montado em RAM. Ordem, alinhamento a
-    /// 4 bytes, padding zero, KV e shapes são os do formato atual, inclusive
-    /// as divergências conhecidas entre shape e tamanho gravado.
+    /// atômico. Nenhum blob de seção é montado em RAM. Grava formato v6,
+    /// em que os shapes de `lexicon.forms`, `lexicon.roots` e
+    /// `t2.class.data` descrevem os bytes gravados. Arquivos v5 são lidos
+    /// pelo `load_gguf` com a semântica antiga.
     pub fn save_gguf(&self, path: &str, compiler_lexicon: &HashMap<String, (u32, u16, u8, u16)>, compiler_roots: &[String]) -> std::io::Result<()> {
         use crate::quant::gguf::{GgufWriter, GgufKv, GgufValue, GgufTensorInfo};
         use crate::quant::QuantType;
@@ -2266,26 +2312,29 @@ impl TripleGrammar {
         drop(all_entries);
 
         // Plano das seções, na ordem histórica do arquivo. O tamanho é o
-        // número exato de bytes gravados; o shape reproduz a regra atual de
-        // cada seção, sem corrigir divergências nesta fase.
+        // número exato de bytes gravados e o shape da v6 descreve esse
+        // tamanho: numel vezes 4 bytes é o tamanho da seção.
         let mut plan: Vec<SectionPlan> = Vec::with_capacity(24);
         let mut push_plan = |name: &'static str, kind: SectionKind, size: u64, shape: Vec<u64>| {
             plan.push(SectionPlan { name, kind, size, shape, offset: 0 });
         };
 
-        // lexicon.forms: 30 bytes por entrada, shape [n, 8].
+        // lexicon.forms v6: registro de 32 bytes, shape [n, 8]. Na v5 o
+        // registro tinha 30 bytes e o mesmo shape prometia 32 por entrada.
         push_plan(
             "lexicon.forms",
             SectionKind::LexiconForms,
-            Self::checked_size(compiler_lexicon.len() as u64, 30, "lexicon.forms")?,
+            Self::checked_size(compiler_lexicon.len() as u64, 32, "lexicon.forms")?,
             vec![compiler_lexicon.len() as u64, 8],
         );
-        // lexicon.roots: grava todas as raízes, shape conta só as não vazias.
+        // lexicon.roots v6: shape conta todas as raízes gravadas, inclusive
+        // as vazias, que vão como id 0. Na v5 o shape contava só as não
+        // vazias e truncava a leitura pelo shape.
         push_plan(
             "lexicon.roots",
             SectionKind::LexiconRoots,
             Self::checked_size(compiler_roots.len() as u64, 4, "lexicon.roots")?,
-            vec![compiler_roots.iter().filter(|r| !r.is_empty()).count() as u64],
+            vec![compiler_roots.len() as u64],
         );
         push_plan(
             "graph.data",
@@ -2300,14 +2349,17 @@ impl TripleGrammar {
             vec![self.lex_to_class.len() as u64, 2],
         );
 
-        // T2/T3: shape genérico por colunas. Em t2.class.data o registro tem
-        // 16 bytes e o shape usa 5 colunas, divergência preservada.
+        // T2/T3: shape genérico por colunas, com colunas iguais aos campos
+        // de 4 bytes do registro. Em t2.class.data o registro tem 16 bytes
+        // e 4 campos. A v5 usava 5 colunas e o leitor, que dimensiona a
+        // seção pelo shape, perdia o último registro quando a contagem de
+        // registros não era múltipla de 5.
         let t2_head_size = Self::flat_size(Self::nested_records(&self.agreement)?, 24, "t2.head.data")?;
         push_plan("t2.head.data", SectionKind::T2Head, t2_head_size, Self::shape_for_size(t2_head_size, 6));
         let t2_gparent_size = Self::flat_size(Self::nested_records(&self.agreement_gparent)?, 24, "t2.gparent.data")?;
         push_plan("t2.gparent.data", SectionKind::T2Gparent, t2_gparent_size, Self::shape_for_size(t2_gparent_size, 6));
         let t2_class_size = Self::flat_size(Self::nested_records(&self.agreement_class)?, 16, "t2.class.data")?;
-        push_plan("t2.class.data", SectionKind::T2Class, t2_class_size, Self::shape_for_size(t2_class_size, 5));
+        push_plan("t2.class.data", SectionKind::T2Class, t2_class_size, Self::shape_for_size(t2_class_size, 4));
         let t3_exact_size = Self::flat_size(Self::nested_records(&self.lexicon)?, 20, "t3.exact.data")?;
         push_plan("t3.exact.data", SectionKind::T3Exact, t3_exact_size, Self::shape_for_size(t3_exact_size, 5));
         let t3_css_size = Self::flat_size(Self::nested_records(&self.lexicon_cls_syn_style)?, 20, "t3.css.data")?;
@@ -2411,7 +2463,7 @@ impl TripleGrammar {
 
         let kv = vec![
             GgufKv { key: "general.architecture".into(), value: GgufValue::String("amadeus".into()) },
-            GgufKv { key: "amadeus.format_version".into(), value: GgufValue::U32(FORMAT_VERSION) },
+            GgufKv { key: "amadeus.format_version".into(), value: GgufValue::U32(GGUF_FORMAT_VERSION) },
             GgufKv { key: "amadeus.syntax_order".into(), value: GgufValue::U32(syntax_order) },
             GgufKv { key: "amadeus.temperature".into(), value: GgufValue::F32(self.temperature) },
             GgufKv { key: "amadeus.exploration_rate".into(), value: GgufValue::F32(self.exploration_rate) },
@@ -2506,9 +2558,15 @@ impl TripleGrammar {
     ) -> std::io::Result<()> {
         match kind {
             SectionKind::LexiconForms => {
+                // Registro v6 de 32 bytes: id, morph, classe e estilo como
+                // u32, mais quatro u32 reservados em zero. Na v5 morph era
+                // u16 e o registro tinha 30 bytes, com classe no byte 6 e
+                // estilo no byte 10. O leitor principal não lê este tensor,
+                // ele usa os KV de formas. Quem lê é o `dual_loader`, que
+                // distingue o stride pela versão do formato.
                 for &(id, morph, cls, sty) in compiler_lexicon.values() {
                     writer.stage_u32(id)?;
-                    writer.stage_u16(morph)?;
+                    writer.stage_u32(morph as u32)?;
                     writer.stage_u32(cls as u32)?;
                     writer.stage_u32(sty as u32)?;
                     writer.stage_u32(0)?;
@@ -2636,6 +2694,30 @@ impl TripleGrammar {
         if arch != Some("amadeus") {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not an amadeus GGUF file"));
         }
+
+        // Versão do formato. Ausência do KV conta como legado, porque
+        // arquivos antigos podem não gravar a chave. Versão futura é erro
+        // claro em vez de leitura silenciosa com layout errado. Versões
+        // até a v5 mantêm a semântica histórica de leitura, inclusive a
+        // truncagem de `t2.class.data` pelo shape, salvo opt-in explícito
+        // em `recuperar_t2_class_legado`.
+        let format_version = header.kv_pairs.iter()
+            .find(|kv| kv.key == "amadeus.format_version")
+            .and_then(|kv| match &kv.value {
+                GgufValue::U32(v) => Some(*v),
+                GgufValue::U64(v) => u32::try_from(*v).ok(),
+                _ => None,
+            })
+            .unwrap_or(GGUF_FORMAT_VERSION_LEGADO);
+        if format_version > GGUF_FORMAT_VERSION {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "formato GGUF v{format_version} mais novo que o suportado v{GGUF_FORMAT_VERSION}"
+                ),
+            ));
+        }
+        let legado = format_version <= GGUF_FORMAT_VERSION_LEGADO;
 
         // Load substitui o estado do modelo. Sem esta limpeza, tensor
         // ausente num arquivo novo herdaria mapas, cubos ou SNN do arquivo
@@ -2787,6 +2869,29 @@ impl TripleGrammar {
             mmap.get(range)
         };
 
+        // Faixa física da seção: do offset dela até o offset do próximo
+        // tensor, ou até o fim do arquivo. Só é usada na recuperação
+        // opt-in do `t2.class.data` legado, cujo shape subdimensiona a
+        // seção. O tamanho real do registro é múltiplo de 4, então o
+        // padding de alinhamento até o próximo tensor é zero e a faixa
+        // física é exatamente a seção gravada.
+        let tensor_extent = |name: &str| -> Option<&[u8]> {
+            let info = tensor_map.get(name)?;
+            let start = header.data_offset.checked_add(info.offset)?;
+            let next = header.tensor_infos.iter()
+                .map(|t| t.offset)
+                .filter(|&off| off > info.offset)
+                .min();
+            let end = match next {
+                Some(off) => header.data_offset.checked_add(off)?,
+                None => mmap.len() as u64,
+            };
+            if end < start || end > mmap.len() as u64 {
+                return None;
+            }
+            mmap.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+        };
+
         // Load GRAPH
         if let Some(raw) = read_tensor("graph.data") {
             self.graph.clear();
@@ -2819,8 +2924,38 @@ impl TripleGrammar {
             self.agreement_gparent_totals.clear();
             Self::read_t2_flat(raw, &mut self.agreement_gparent, &mut self.agreement_gparent_totals);
         }
-        // Load T2 class
-        if let Some(raw) = read_tensor("t2.class.data") {
+        // Load T2 class. Na v6 o shape descreve a seção inteira. No legado
+        // o shape tinha 5 colunas para registro de 4 campos e a leitura
+        // pelo shape perde o último registro quando a contagem não é
+        // múltipla de 5. O padrão preserva essa leitura histórica. Com
+        // `recuperar_t2_class_legado`, lê a faixa física inteira e o
+        // registro final volta, o que muda a distribuição carregada e por
+        // isso é opt-in, não padrão.
+        // A faixa física só é aceita se for compatível com o shape legado
+        // de 5 colunas: o tamanho real excede o tamanho pelo shape em no
+        // máximo 16 bytes e é múltiplo do registro. Sem essa guarda, uma
+        // seção vazia, que compartilha offset com a próxima, leria bytes
+        // da seção seguinte como se fossem registros.
+        let t2_extent_valido = |raw: &[u8]| -> bool {
+            let Some(info) = tensor_map.get("t2.class.data") else {
+                return false;
+            };
+            if info.shape.len() != 2 || info.shape[1] != 5 {
+                return false;
+            }
+            let shape_bytes = info.shape[0].saturating_mul(20);
+            raw.len() % 16 == 0
+                && (raw.len() as u64) >= shape_bytes
+                && (raw.len() as u64) - shape_bytes <= 16
+        };
+        let t2_class_raw = if legado && self.recuperar_t2_class_legado {
+            tensor_extent("t2.class.data")
+                .filter(|raw| t2_extent_valido(raw))
+                .or_else(|| read_tensor("t2.class.data"))
+        } else {
+            read_tensor("t2.class.data")
+        };
+        if let Some(raw) = t2_class_raw {
             self.agreement_class.clear();
             self.agreement_class_totals.clear();
             Self::read_t2_class_flat(raw, &mut self.agreement_class, &mut self.agreement_class_totals);
@@ -2901,6 +3036,12 @@ impl TripleGrammar {
         // `shard_dir`, anexa os shards existentes sem descartar o blob. Antes
         // disso o `--shards` do `gerar` era ignorado sempre que o blob tinha
         // menos de 1M de contextos, e a inferência via só uma fração do CUBO.
+        //
+        // Por padrão só o clause canônico religa, como sempre foi. Os
+        // shards prefixados de sentence, paragraph e text só religam com
+        // `hier_shards_opt_in`, porque reativar contextos descarregados
+        // desses níveis muda a geração em cascata e essa promoção ainda
+        // não foi decidida nem medida.
         const SPILL_MIN_CTX: usize = 1_000_000;
         let ctx_count = self.hier.clause.table.len();
         if let Some(dir) = self.shard_dir.clone().map(std::path::PathBuf::from) {
@@ -2912,6 +3053,22 @@ impl TripleGrammar {
                     ),
                     Ok(_) => {}
                     Err(e) => eprintln!("  WARN: shards em {}: {e}", dir.display()),
+                }
+                if self.hier_shards_opt_in {
+                    for (nome, cube) in [
+                        ("sentence", &mut self.hier.sentence),
+                        ("paragraph", &mut self.hier.paragraph),
+                        ("text", &mut self.hier.text),
+                    ] {
+                        match cube.attach_shards_prefixado(&dir, nome) {
+                            Ok(n) if n > 0 => eprintln!(
+                                "  CUBO {nome}: {n} contextos anexados de {} (opt-in)",
+                                dir.display()
+                            ),
+                            Ok(_) => {}
+                            Err(e) => eprintln!("  WARN: shards {nome} em {}: {e}", dir.display()),
+                        }
+                    }
                 }
             }
         }
@@ -3222,9 +3379,15 @@ impl TripleGrammar {
     /// contextos ainda não descarregados ficam em `pending` e precisam
     /// entrar no save.
     fn cubo_blob_size(cube: &crate::amadeus_m::hypercube::HyperCube) -> std::io::Result<u64> {
+        // Contexto presente em table e pending vai uma vez só, com o
+        // registro do pending. O leitor sobrescreve duplicata com o último
+        // registro e o pending era gravado depois da table, então omitir o
+        // registro sombreado preserva exatamente a tabela carregada.
         let n_ctx = cube
             .table
-            .len()
+            .iter()
+            .filter(|(ctx, _, _)| cube.pending.get(*ctx).is_none())
+            .count()
             .checked_add(cube.pending.len())
             .ok_or_else(|| Self::invalid_data("contagem de contextos excede usize"))?;
         Self::count_u32(n_ctx, "contextos do CUBO")?;
@@ -3233,7 +3396,12 @@ impl TripleGrammar {
 
         // versão + n_contextos, depois unigramas, lambda e flag de bandas.
         let mut size: u64 = 8 + 8 + 4 + 4;
-        for (_ctx, nexts, _total) in cube.table.iter().chain(cube.pending.iter()) {
+        for (_ctx, nexts, _total) in cube
+            .table
+            .iter()
+            .filter(|(ctx, _, _)| cube.pending.get(*ctx).is_none())
+            .chain(cube.pending.iter())
+        {
             Self::count_u32(nexts.len(), "candidatos de um contexto")?;
             let record = 16u64
                 .checked_add(Self::checked_size(nexts.len() as u64, 8, "cubo.blob")?)
@@ -3264,13 +3432,22 @@ impl TripleGrammar {
         cube: &crate::amadeus_m::hypercube::HyperCube,
     ) -> std::io::Result<()> {
         writer.stage_u32(CUBO_BLOB_VERSION)?;
+        // Mesma regra do tamanho: duplicata entre table e pending grava só
+        // o registro do pending, que é o que o leitor manteria.
         let n_ctx = cube
             .table
-            .len()
+            .iter()
+            .filter(|(ctx, _, _)| cube.pending.get(*ctx).is_none())
+            .count()
             .checked_add(cube.pending.len())
             .ok_or_else(|| Self::invalid_data("contagem de contextos excede usize"))?;
         writer.stage_u32(Self::count_u32(n_ctx, "contextos do CUBO")?)?;
-        for (ctx, nexts, total) in cube.table.iter().chain(cube.pending.iter()) {
+        for (ctx, nexts, total) in cube
+            .table
+            .iter()
+            .filter(|(ctx, _, _)| cube.pending.get(*ctx).is_none())
+            .chain(cube.pending.iter())
+        {
             writer.stage_u64(ctx)?;
             writer.stage_f32(total)?;
             writer.stage_u32(Self::count_u32(nexts.len(), "candidatos de um contexto")?)?;
@@ -3636,7 +3813,7 @@ mod gguf_streaming_tests {
         grammar.graph.insert(2, 0x1234);
         grammar.lex_to_class.insert(2, 1);
         grammar.lex_to_class.insert(3, 2);
-        // Dois registros: 32 bytes, numel 8, shape [1, 5] pela regra atual.
+        // Dois registros: 32 bytes, numel 8, shape [2, 4] na v6.
         grammar.agreement_class.insert(1, HashMap::from([((2, 3), 1.0), ((4, 5), 2.0)]));
         grammar.lexicon_class.insert(1, HashMap::from([(2, 3.0), (3, 1.0)]));
 
@@ -3690,10 +3867,11 @@ mod gguf_streaming_tests {
         let (grammar, lexicon, roots) = fixture();
         grammar.save_gguf(path.to_str().unwrap(), &lexicon, &roots).unwrap();
 
-        // Divergências de shape preservadas nesta fase.
+        // Shapes v6 descrevem os bytes gravados. Roots tem uma vazia no
+        // meio e mesmo assim conta as três entradas.
         assert_eq!(section(&path, "lexicon.forms").1, vec![3, 8]);
-        assert_eq!(section(&path, "lexicon.roots").1, vec![2]);
-        assert_eq!(section(&path, "t2.class.data").1, vec![1, 5]);
+        assert_eq!(section(&path, "lexicon.roots").1, vec![3]);
+        assert_eq!(section(&path, "t2.class.data").1, vec![2, 4]);
 
         let mut loaded = TripleGrammar::new(3);
         loaded.load_gguf(path.to_str().unwrap()).unwrap();
