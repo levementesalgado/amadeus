@@ -826,25 +826,41 @@ pub fn snn_sample_lex(
     syn_func: u8,
     style: u16,
     candidate: u32,
-    _temperature: f32,
+    temperature: f32,
     exploration_rate: f32,
     rng: &mut fastrand::Rng,
 ) -> u32 {
+    snn_sample_lex_diag(net, enc, morph, syn_func, style, candidate, temperature, exploration_rate, rng).0
+}
+
+/// Igual a `snn_sample_lex`, mas devolve também se o explore disparou.
+/// A sequência de RNG é a mesma da função histórica.
+pub fn snn_sample_lex_diag(
+    net: &mut SpikingNetwork,
+    enc: &MorphEncoding,
+    morph: u16,
+    syn_func: u8,
+    style: u16,
+    candidate: u32,
+    _temperature: f32,
+    exploration_rate: f32,
+    rng: &mut fastrand::Rng,
+) -> (u32, bool) {
     let class_scores = infer_snn(net, enc, morph, syn_func, style, rng);
 
     if rng.f32() < exploration_rate {
         if !class_scores.is_empty() {
             let idx = rng.usize(0..class_scores.len());
-            return class_scores[idx].0;
+            return (class_scores[idx].0, true);
         }
-        return candidate;
+        return (candidate, true);
     }
 
     if let Some(&(best_class, _score)) = class_scores.first() {
-        return best_class;
+        return (best_class, false);
     }
 
-    candidate
+    (candidate, false)
 }
 
 /// Amostragem SNN recorrente: membrana persiste entre chamadas
@@ -855,23 +871,39 @@ pub fn snn_sample_lex_recurrent(
     syn_func: u8,
     style: u16,
     candidate: u32,
-    _temperature: f32,
+    temperature: f32,
     exploration_rate: f32,
     rng: &mut fastrand::Rng,
 ) -> u32 {
+    snn_sample_lex_recurrent_diag(net, enc, morph, syn_func, style, candidate, temperature, exploration_rate, rng).0
+}
+
+/// Igual a `snn_sample_lex_recurrent`, mas devolve também se o explore
+/// disparou. A sequência de RNG é a mesma da função histórica.
+pub fn snn_sample_lex_recurrent_diag(
+    net: &mut SpikingNetwork,
+    enc: &MorphEncoding,
+    morph: u16,
+    syn_func: u8,
+    style: u16,
+    candidate: u32,
+    _temperature: f32,
+    exploration_rate: f32,
+    rng: &mut fastrand::Rng,
+) -> (u32, bool) {
     let class_scores = infer_snn_recurrent(net, enc, morph, syn_func, style, rng);
 
     if rng.f32() < exploration_rate {
         if !class_scores.is_empty() {
             let idx = rng.usize(0..class_scores.len());
-            return class_scores[idx].0;
+            return (class_scores[idx].0, true);
         }
-        return candidate;
+        return (candidate, true);
     }
 
     if let Some(&(best_class, _score)) = class_scores.first() {
-        return best_class;
+        return (best_class, false);
     }
 
-    candidate
+    (candidate, false)
 }

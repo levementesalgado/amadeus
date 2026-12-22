@@ -159,6 +159,10 @@ pub struct HyperCube {
     /// ou se erra já na ordem 1.
     pub lookups_ordem: Vec<u64>,
     pub hits_ordem: Vec<u64>,
+    /// Contadores de explore da amostragem do CUBO. Só diagnóstico;
+    /// incrementar não consome RNG nem muda a distribuição.
+    pub explore_tentativas: u64,
+    pub explore_disparos: u64,
     /// Reuso do buffer de merge entre `pending` e shard. Evita alocar por consulta.
     scratch: Vec<Candidate>,
     /// A cada quantos contextos acumulados acontece o flush.
@@ -175,6 +179,25 @@ pub struct HyperCube {
     /// `0.9` corta a cauda de candidatos raros antes de amostrar. Só geração
     /// e só via `sample_lex_modulated`; não afeta PPL.
     pub top_p: f32,
+}
+
+/// Diagnóstico de massa da distribuição crua do CUBO, antes da
+/// temperatura. As frações de ordem, unigrama e GRAPH somam 1 dentro da
+/// tolerância de ponto flutuante documentada nos testes (1e-9 em f64
+/// para os componentes agregados; a distribuição em si continua f32).
+/// `fracao_podada_relativa` é massa estimada excluída pela poda sobre
+/// massa total mais podada, portanto não entra na soma principal.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticoMassa {
+    pub fracoes_ordem: Vec<f64>,
+    pub fracao_unigrama: f64,
+    pub fracao_graph: f64,
+    pub fracao_podada_relativa: f64,
+    pub massa_bruta: f64,
+    pub entropia_bits: f64,
+    pub suporte: usize,
+    pub candidato_no_suporte: Option<bool>,
+    pub prob_candidato: Option<f64>,
 }
 
 impl HyperCube {
@@ -208,6 +231,8 @@ impl HyperCube {
             hits: 0,
             lookups_ordem: vec![0u64; order + 1],
             hits_ordem: vec![0u64; order + 1],
+            explore_tentativas: 0,
+            explore_disparos: 0,
             scratch: Vec::new(),
             spill_threshold: std::env::var("AMADEUS_SPILL_THRESHOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000_000),
             dim_mask: DIM_ALL,
@@ -879,7 +904,25 @@ impl HyperCube {
     }
 
     pub(crate) fn dist_raw(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
+        self.dist_raw_componentes(history, clause_depths, graph, alpha).0
+    }
+
+    /// Monta a mesma distribuição de `dist_raw` e devolve também a massa
+    /// bruta por ordem, unigrama, GRAPH e poda. A ordem das somas na
+    /// distribuição é a histórica; os componentes são somados em f64 em
+    /// paralelo, sem consumir RNG.
+    fn dist_raw_componentes(
+        &mut self,
+        history: &[Token7],
+        clause_depths: &[u8],
+        graph: Option<&HashMap<u32, u32>>,
+        alpha: f32,
+    ) -> (HashMap<u32, f32>, Vec<f64>, f64, f64, f64) {
         let mut dist: HashMap<u32, f32> = HashMap::new();
+        let mut massa_ordem = vec![0.0f64; self.order];
+        let mut massa_unigrama = 0.0f64;
+        let mut massa_graph = 0.0f64;
+        let mut massa_podada = 0.0f64;
         let mask = self.dim_mask;
         let min_cand = min_cand_count();
         let min_sup = min_support();
@@ -914,13 +957,18 @@ impl HyperCube {
                     // (bigrama de ultima palavra), que e local e faz sentido.
                     let support = (sum / min_sup).min(1.0);
                     for (lex, count) in items {
-                        // Poda de candidatos raros (Fase 1): contagem < mínima
-                        // não entra na distribuição (hapax de contexto único).
-                        if count < min_cand { continue; }
                         let lam = self.lambda_for(n - 1, lex);
                         if lam <= 0.0 { continue; }
                         let w = lam * support;
                         if w <= 0.0 { continue; }
+                        // Poda de candidatos raros (Fase 1): contagem < mínima
+                        // não entra na distribuição (hapax de contexto único).
+                        // O diagnóstico registra a massa que teria entrado
+                        // sem poda, sem alterar a distribuição histórica.
+                        if count < min_cand {
+                            massa_podada += (w * count / sum) as f64;
+                            continue;
+                        }
                         // Suavização KN (Fase 2, item 3): modificada por contagem
                         // quando AMADEUS_KN_MOD=1, senão desconto único.
                         let cnt: f32 = if kn_mod && kn_discs.is_some() {
@@ -933,7 +981,9 @@ impl HyperCube {
                         } else if kn_disc > 0.0 {
                             (count - kn_disc).max(0.01)
                         } else { count };
-                        *dist.entry(lex).or_insert(0.0) += w * cnt / sum;
+                        let contribuicao = w * cnt / sum;
+                        massa_ordem[n - 1] += contribuicao as f64;
+                        *dist.entry(lex).or_insert(0.0) += contribuicao;
                     }
                 }
             }
@@ -942,7 +992,9 @@ impl HyperCube {
         if self.total_lex > 0.0 {
             let uw = self.unigram_weight;
             for (&lx, &cnt) in &self.unigram {
-                *dist.entry(lx).or_insert(0.0) += uw * cnt / self.total_lex;
+                let contribuicao = uw * cnt / self.total_lex;
+                massa_unigrama += contribuicao as f64;
+                *dist.entry(lx).or_insert(0.0) += contribuicao;
             }
         }
 
@@ -985,11 +1037,76 @@ impl HyperCube {
                 let mut pares: Vec<(u32, f32)> = added.into_iter().collect();
                 pares.sort_unstable_by_key(|&(k, _)| k);
                 for (other, boost) in pares {
+                    massa_graph += boost as f64;
                     *dist.entry(other).or_insert(0.0) += boost;
                 }
             }
         }
-        dist
+        (dist, massa_ordem, massa_unigrama, massa_graph, massa_podada)
+    }
+
+    /// Diagnóstico opt-in de massa e entropia. Recomputa a distribuição
+    /// crua sem amostrar e sem consumir RNG. Como `dist_raw`, pode
+    /// atualizar contadores de lookup e tocar shards; por isso só deve
+    /// ser chamado atrás de flag de diagnóstico.
+    pub fn diagnostico_massa(
+        &mut self,
+        history: &[Token7],
+        clause_depths: &[u8],
+        graph: Option<&HashMap<u32, u32>>,
+        alpha: f32,
+        candidato: Option<u32>,
+    ) -> DiagnosticoMassa {
+        let (dist, massa_ordem, massa_unigrama, massa_graph, massa_podada) =
+            self.dist_raw_componentes(history, clause_depths, graph, alpha);
+        let massa_bruta: f64 = massa_ordem.iter().sum::<f64>() + massa_unigrama + massa_graph;
+        let fracoes_ordem = if massa_bruta > 0.0 {
+            massa_ordem.iter().map(|m| m / massa_bruta).collect()
+        } else {
+            vec![0.0; massa_ordem.len()]
+        };
+        let total_dist: f64 = dist.values().map(|v| *v as f64).sum();
+        let entropia_bits = if total_dist > 0.0 {
+            dist.values()
+                .map(|v| *v as f64 / total_dist)
+                .filter(|p| *p > 0.0)
+                .map(|p| -p * p.log2())
+                .sum()
+        } else {
+            0.0
+        };
+        DiagnosticoMassa {
+            fracoes_ordem,
+            fracao_unigrama: if massa_bruta > 0.0 { massa_unigrama / massa_bruta } else { 0.0 },
+            fracao_graph: if massa_bruta > 0.0 { massa_graph / massa_bruta } else { 0.0 },
+            fracao_podada_relativa: if massa_bruta + massa_podada > 0.0 {
+                massa_podada / (massa_bruta + massa_podada)
+            } else {
+                0.0
+            },
+            massa_bruta,
+            entropia_bits,
+            suporte: dist.values().filter(|v| **v > 0.0).count(),
+            candidato_no_suporte: candidato.map(|c| dist.get(&c).is_some_and(|v| *v > 0.0)),
+            prob_candidato: candidato.map(|c| {
+                if total_dist > 0.0 {
+                    dist.get(&c).copied().unwrap_or(0.0) as f64 / total_dist
+                } else {
+                    0.0
+                }
+            }),
+        }
+    }
+
+    /// Zera contadores de diagnóstico de inferência, sem tocar pesos,
+    /// tabelas, shards ou parâmetros.
+    pub fn reset_contadores_diagnostico(&mut self) {
+        self.lookups = 0;
+        self.hits = 0;
+        for v in &mut self.lookups_ordem { *v = 0; }
+        for v in &mut self.hits_ordem { *v = 0; }
+        self.explore_tentativas = 0;
+        self.explore_disparos = 0;
     }
 
     /// Normaliza uma distribuição crua no lugar.
@@ -998,7 +1115,12 @@ impl HyperCube {
     /// mapa recebido; contra um mapa reconstruído, o total pode diferir em
     /// ulp, sem mudar a distribuição além desse arredondamento.
     pub(crate) fn normalize_dist(mut dist: HashMap<u32, f32>) -> HashMap<u32, f32> {
-        let sum: f32 = dist.values().sum();
+        // Soma em ordem de lex: HashMap tem ordem de iteração variável
+        // entre processos e a soma f32 mudava bits perto de fronteiras
+        // de amostragem, quebrando determinismo por seed.
+        let mut chaves: Vec<u32> = dist.keys().copied().collect();
+        chaves.sort_unstable();
+        let sum: f32 = chaves.iter().map(|k| dist[k]).sum();
         if sum <= 0.0 {
             return HashMap::new();
         }
@@ -1014,11 +1136,13 @@ impl HyperCube {
     }
 
     /// Amostra de uma distribuição crua já montada, sem reconstruí-la.
-    pub(crate) fn sample_from_dist(&self, dist: &HashMap<u32, f32>, temp: f32, explore: f32, rng: &mut fastrand::Rng) -> u32 {
+    pub(crate) fn sample_from_dist(&mut self, dist: &HashMap<u32, f32>, temp: f32, explore: f32, rng: &mut fastrand::Rng) -> u32 {
 
         if dist.is_empty() { return 0; }
 
+        self.explore_tentativas += 1;
         if rng.f32() < explore {
+            self.explore_disparos += 1;
             // Exploração (Fase 1): amostrar do unigram/distribuição, não
             // uniforme sobre as chaves. Uniforme lançava palavras raras por
             // construção (8% dos tokens). Aqui: ponderado por `dist`
@@ -1037,7 +1161,6 @@ impl HyperCube {
         let t = temp.max(0.01);
         let t_band = std::env::var("AMADEUS_TEMP_BAND").is_ok_and(|v| v == "1");
         let top_p = self.top_p;
-        let mut sum = 0.0f64;
         let mut probs: Vec<(u32, f64)> = Vec::new();
         for (&lx, &prob) in dist {
             // Tempera por faixa (Fase 5, item 3): frequentes mais
@@ -1047,8 +1170,10 @@ impl HyperCube {
                 t * if c >= 100.0 { 0.7 } else if c >= 10.0 { 1.0 } else { 1.3 }
             } else { t };
             let w = (prob as f64).powf(1.0 / tc.max(0.01) as f64);
-            if w > 0.0 { sum += w; probs.push((lx, w)); }
+            if w > 0.0 { probs.push((lx, w)); }
         }
+        probs.sort_unstable_by_key(|&(lx, _)| lx);
+        let mut sum: f64 = probs.iter().map(|(_, w)| *w).sum();
         if sum <= 0.0 { return 0; }
 
         // Nucleus (top-p): corta a cauda de candidatos improváveis antes de
@@ -1253,7 +1378,9 @@ mod tests_otimizacao {
         let dist: HashMap<u32, f32> = [(3, 0.125), (1, 2.5), (9, 7.25), (2, 0.0)]
             .into_iter()
             .collect();
-        let sum: f32 = dist.values().sum();
+        let mut chaves: Vec<u32> = dist.keys().copied().collect();
+        chaves.sort_unstable();
+        let sum: f32 = chaves.iter().map(|k| dist[k]).sum();
         let expected: HashMap<u32, u32> = dist
             .iter()
             .map(|(&k, &v)| (k, (v / sum).to_bits()))
@@ -1297,5 +1424,28 @@ mod tests_otimizacao {
             let other = lex_dist[&lex];
             assert!((value - other).abs() <= f32::EPSILON.max(value.abs() * 1e-6));
         }
+    }
+
+    #[test]
+    fn diagnostico_massa_soma_um_antes_da_temperatura() {
+        let toks: Vec<Token7> = (0..80)
+            .map(|i| Token7::new((i % 7 + 1) as u32, 0))
+            .collect();
+        let depths = vec![0u8; toks.len()];
+        let mut cube = HyperCube::new(4);
+        cube.train(&toks, &depths);
+        let mut rng = fastrand::Rng::with_seed(123);
+        let antes = rng.clone();
+        let diag = cube.diagnostico_massa(&toks[..40], &depths[..40], None, 0.0, Some(3));
+        assert_eq!(rng.u64(..), antes.clone().u64(..), "diagnóstico não consome RNG externo");
+        let soma: f64 = diag.fracoes_ordem.iter().sum::<f64>()
+            + diag.fracao_unigrama
+            + diag.fracao_graph;
+        assert!((soma - 1.0).abs() <= 1e-9, "soma={soma}");
+        assert!(diag.massa_bruta > 0.0);
+        assert!(diag.entropia_bits >= 0.0);
+        assert!(diag.suporte > 0);
+        assert_eq!(diag.candidato_no_suporte, Some(true));
+        assert!(diag.prob_candidato.unwrap() > 0.0);
     }
 }
