@@ -400,14 +400,41 @@ impl TripleGrammar {
             self.factored_deferred = None;
             return Ok(true);
         }
-        let Some(deferred) = self.factored_deferred.take() else {
+        let Some(deferred) = self.factored_deferred.as_ref() else {
             return Ok(false);
         };
+        // Validar antes de retirar o pendente: faixa pública inválida vira
+        // erro controlado, sem panic e sem perder o estado para diagnóstico.
+        for (index, view) in deferred.views.iter().enumerate() {
+            if let Some(blob) = view {
+                let raw = deferred.mmap.get(blob.range.clone()).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("faixa da visão fatorada {index} fora do arquivo mapeado"),
+                    )
+                })?;
+                if index == 0 && !Self::cubo_blob_header_valido(raw) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "visão fatorada lex com blob inválido",
+                    ));
+                }
+            }
+        }
+        if deferred.views[0].is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "fatorado pendente sem visão lex",
+            ));
+        }
+        let deferred = self.factored_deferred.take().expect("pendente validado");
         eprintln!("  CUBO fatorado: materializando visões persistidas");
         let mut factored = crate::amadeus_m::factored::FactoredCube::new();
         for (index, view) in deferred.views.iter().enumerate() {
             if let Some(blob) = view {
-                Self::read_cubo_blob(&deferred.mmap[blob.range.clone()], &mut factored.views[index]);
+                if let Some(raw) = deferred.mmap.get(blob.range.clone()) {
+                    Self::read_cubo_blob(raw, &mut factored.views[index]);
+                }
             }
         }
         self.factored = Some(factored);
@@ -2309,7 +2336,13 @@ impl TripleGrammar {
         // três seções continuarem existindo.
         const FACTORED_NAMES: [&str; 3] = ["factored.lex.blob", "factored.cls.blob", "factored.mix.blob"];
         const FACTORED_ORDERS: [usize; 3] = [4, 9, 4];
-        if let Some(f) = self.factored.as_ref().filter(|f| f.views.len() >= 3) {
+        if let Some(f) = self.factored.as_ref() {
+            if f.views.len() < 3 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "fatorado materializado com menos de três visões",
+                ));
+            }
             for index in 0..3 {
                 let size = Self::cubo_blob_size(&f.views[index])?;
                 push_plan(FACTORED_NAMES[index], SectionKind::FactoredView(index), size, Self::shape_for_size(size, 1));
@@ -2604,6 +2637,48 @@ impl TripleGrammar {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not an amadeus GGUF file"));
         }
 
+        // Load substitui o estado do modelo. Sem esta limpeza, tensor
+        // ausente num arquivo novo herdaria mapas, cubos ou SNN do arquivo
+        // anterior carregado na mesma gramática. Configuração do chamador
+        // como shard_dir, flags de geração e top_p é preservada.
+        let clause_top_p = self.hier.clause.top_p;
+        self.hier = crate::amadeus_m::hierarchical::HierarchicalCubo::new();
+        self.hier.clause.top_p = clause_top_p;
+        self.agreement.clear();
+        self.agreement_totals.clear();
+        self.agreement_class.clear();
+        self.agreement_class_totals.clear();
+        self.agreement_gparent.clear();
+        self.agreement_gparent_totals.clear();
+        self.lexicon.clear();
+        self.lexicon_totals.clear();
+        self.lexicon_cls_syn_style.clear();
+        self.lexicon_cls_syn_style_totals.clear();
+        self.lexicon_cls_syn.clear();
+        self.lexicon_cls_syn_totals.clear();
+        self.lexicon_cls_style.clear();
+        self.lexicon_cls_style_totals.clear();
+        self.lexicon_class.clear();
+        self.lexicon_class_totals.clear();
+        self.lex_to_class.clear();
+        self.graph.clear();
+        self.graph_alpha = 0.15;
+        self.clause_stack.clear();
+        self.temperature = 1.0;
+        self.exploration_rate = 0.08;
+        self.snn = None;
+        self.snn_enc = None;
+        self.unigrams.clear();
+        self.topic_graph = 0;
+        self.recent_graphs.clear();
+        self.lex_forms.clear();
+        self.form_to_id.clear();
+        self.id_morph_form.clear();
+        self.factored = None;
+        self.factored_deferred = None;
+        self.snn_passos = 0;
+        self.snn_mantidos = 0;
+
         // Read metadata
         let get_u32 = |key: &str| -> Option<u32> {
             header.kv_pairs.iter().find(|kv| kv.key == key).and_then(|kv| match &kv.value {
@@ -2800,13 +2875,19 @@ impl TripleGrammar {
         // existência do fatorado; cls e mix ausentes ou inválidas viram
         // None dentro do pendente e materializam vazias no primeiro uso.
         // Sem lex válida, não há fatorado nem pendente.
-        let lex_range = tensor_range("factored.lex.blob");
+        let valid_blob_range = |entry: Option<(std::ops::Range<usize>, Vec<u64>)>| {
+            entry.filter(|(range, _)| {
+                mmap.get(range.clone())
+                    .is_some_and(Self::cubo_blob_header_valido)
+            })
+        };
+        let lex_range = valid_blob_range(tensor_range("factored.lex.blob"));
         let factored_ranges: [Option<(std::ops::Range<usize>, Vec<u64>)>; 3] =
             if lex_range.is_some() {
                 [
                     lex_range,
-                    tensor_range("factored.cls.blob"),
-                    tensor_range("factored.mix.blob"),
+                    valid_blob_range(tensor_range("factored.cls.blob")),
+                    valid_blob_range(tensor_range("factored.mix.blob")),
                 ]
             } else {
                 [None, None, None]
@@ -2901,14 +2982,25 @@ impl TripleGrammar {
                 }
                 _ => None,
             };
+            let ho_shape = tensor_map
+                .get("snn.synapses_ho")
+                .map(|info| info.shape.clone())
+                .unwrap_or_default();
+            let labels_shape = tensor_map
+                .get("snn.output_labels")
+                .map(|info| info.shape.clone())
+                .unwrap_or_default();
             let Some((n_input, n_hidden)) = dims.filter(|&(input, hidden)| {
-                hidden > 0
+                input > 0
+                    && hidden > 0
                     && n_out > 0
-                    && input <= raw_ih.len() / 4
-                    && hidden <= (raw_ih.len() / 4).max(raw_ho.len() / 4)
-                    && input
-                        .checked_mul(hidden)
-                        .is_some_and(|values| values <= raw_ih.len() / 4)
+                    && raw_ih.len() % 4 == 0
+                    && raw_ho.len() % 4 == 0
+                    && raw_labels.len() == n_out * 4
+                    && input.checked_mul(hidden) == Some(raw_ih.len() / 4)
+                    && hidden.checked_mul(n_out) == Some(raw_ho.len() / 4)
+                    && ho_shape == vec![hidden as u64, n_out as u64]
+                    && labels_shape == vec![n_out as u64]
             }) else {
                 eprintln!(
                     "  WARN: shape da SNN inválido {:?}; SNN não carregada",
@@ -3237,6 +3329,11 @@ impl TripleGrammar {
             writer.stage_f32(lambda / sum)?;
         }
         writer.stage_u32(0)
+    }
+
+    fn cubo_blob_header_valido(raw: &[u8]) -> bool {
+        raw.len() >= 8
+            && u32::from_le_bytes(raw[0..4].try_into().unwrap()) == CUBO_BLOB_VERSION
     }
 
     fn read_cubo_blob(raw: &[u8], cube: &mut crate::amadeus_m::hypercube::HyperCube) {

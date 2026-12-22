@@ -1,6 +1,6 @@
 use crate::quant::QuantType;
 use byteorder::{LittleEndian, ReadBytesExt};
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
 // "GGUF" as little-endian u32: bytes G G U F → 0x46554747
 pub const GGUF_MAGIC: u32 = 0x46554747;
@@ -52,8 +52,30 @@ fn remaining(cursor: &Cursor<&[u8]>) -> u64 {
 }
 
 fn bounded_capacity(count: u64, min_record_bytes: u64, cursor: &Cursor<&[u8]>) -> usize {
+    // A contagem vem do arquivo e não é confiável. Reservar proporcional a
+    // ela amplifica alocação, porque cada elemento em RAM é maior que o
+    // registro mínimo no header. A reserva inicial é só um aquecimento.
     let by_bytes = remaining(cursor) / min_record_bytes.max(1);
-    usize::try_from(count.min(by_bytes)).unwrap_or(usize::MAX)
+    usize::try_from(count.min(by_bytes).min(1024)).unwrap_or(1024)
+}
+
+fn validate_count(count: u64, min_record_bytes: u64, cursor: &Cursor<&[u8]>, what: &str) -> Result<(), String> {
+    let max = remaining(cursor) / min_record_bytes.max(1);
+    if count > max {
+        return Err(format!("{what}: contagem {count} maior que o restante do arquivo"));
+    }
+    Ok(())
+}
+
+fn value_min_bytes(ty: u32) -> Option<u64> {
+    Some(match ty {
+        0 | 1 | 7 => 1,
+        2 | 3 => 2,
+        4..=6 => 4,
+        8 | 10..=12 => 8,
+        9 => 12,
+        _ => return None,
+    })
 }
 
 fn read_string(cursor: &mut Cursor<&[u8]>) -> Result<String, String> {
@@ -62,17 +84,22 @@ fn read_string(cursor: &mut Cursor<&[u8]>) -> Result<String, String> {
         return Err(format!("str data: tamanho {len_u64} maior que o restante"));
     }
     let len = usize::try_from(len_u64).map_err(|_| "str data: tamanho não cabe em usize".to_string())?;
-    let mut buf = vec![0u8; len];
-    cursor.read_exact(&mut buf).map_err(|e| format!("str data: {e}"))?;
-    String::from_utf8(buf).map_err(|e| format!("utf8: {e}"))
+    let start = usize::try_from(cursor.position()).map_err(|_| "str data: posição não cabe em usize".to_string())?;
+    let bytes = cursor.get_ref().get(start..start + len).ok_or_else(|| "str data: fora do arquivo".to_string())?;
+    let value = std::str::from_utf8(bytes).map_err(|e| format!("utf8: {e}"))?.to_owned();
+    cursor.set_position((start + len) as u64);
+    Ok(value)
 }
 
 fn read_value(cursor: &mut Cursor<&[u8]>) -> Result<GgufValue, String> {
     let ty = cursor.read_u32::<LittleEndian>().map_err(|e| format!("type: {e}"))?;
-    read_typed_value(cursor, ty)
+    read_typed_value_depth(cursor, ty, 0)
 }
 
-fn read_typed_value(cursor: &mut Cursor<&[u8]>, ty: u32) -> Result<GgufValue, String> {
+fn read_typed_value_depth(cursor: &mut Cursor<&[u8]>, ty: u32, depth: usize) -> Result<GgufValue, String> {
+    if depth > 8 {
+        return Err("array GGUF aninhado fundo demais".to_string());
+    }
     match ty {
         0 => Ok(GgufValue::U8(cursor.read_u8().map_err(|e| format!("u8: {e}"))?)),
         1 => Ok(GgufValue::I8(cursor.read_i8().map_err(|e| format!("i8: {e}"))?)),
@@ -86,9 +113,11 @@ fn read_typed_value(cursor: &mut Cursor<&[u8]>, ty: u32) -> Result<GgufValue, St
         9 => {
             let arr_ty = cursor.read_u32::<LittleEndian>().map_err(|e| format!("arr type: {e}"))?;
             let arr_len = cursor.read_u64::<LittleEndian>().map_err(|e| format!("arr len: {e}"))?;
-            let mut items = Vec::with_capacity(bounded_capacity(arr_len, 1, cursor));
+            let min_bytes = value_min_bytes(arr_ty).ok_or_else(|| format!("unknown GGUF value type: {arr_ty}"))?;
+            validate_count(arr_len, min_bytes, cursor, "arr len")?;
+            let mut items = Vec::with_capacity(bounded_capacity(arr_len, min_bytes, cursor));
             for _ in 0..arr_len {
-                items.push(read_typed_value(cursor, arr_ty)?);
+                items.push(read_typed_value_depth(cursor, arr_ty, depth + 1)?);
             }
             Ok(GgufValue::Array(items))
         }
@@ -113,6 +142,10 @@ fn quant_type_from_ggml(raw: u32) -> Result<QuantType, String> {
 fn read_tensor_info(cursor: &mut Cursor<&[u8]>) -> Result<GgufTensorInfo, String> {
     let name = read_string(cursor)?;
     let n_dims = cursor.read_u32::<LittleEndian>().map_err(|e| format!("n_dims: {e}"))?;
+    if n_dims > 4 {
+        return Err(format!("n_dims inválido: {n_dims}"));
+    }
+    validate_count(n_dims as u64, 8, cursor, "shape")?;
     let mut shape = Vec::with_capacity(bounded_capacity(n_dims as u64, 8, cursor));
     for _ in 0..n_dims {
         shape.push(cursor.read_u64::<LittleEndian>().map_err(|e| format!("shape: {e}"))?);
@@ -249,6 +282,9 @@ pub fn parse_header(data: &[u8]) -> Result<GgufHeader, String> {
     }
 
     let version = cursor.read_u32::<LittleEndian>().map_err(|e| format!("version: {e}"))?;
+    if !(1..=3).contains(&version) {
+        return Err(format!("versão GGUF não suportada: {version}"));
+    }
 
     let (n_tensors, n_kv) = if version == 1 {
         let nt = cursor.read_u32::<LittleEndian>().map_err(|e| format!("n_tensors(v1): {e}"))? as u64;
@@ -260,6 +296,7 @@ pub fn parse_header(data: &[u8]) -> Result<GgufHeader, String> {
         (nt, nk)
     };
 
+    validate_count(n_kv, 13, &cursor, "n_kv")?;
     let mut kv_pairs = Vec::with_capacity(bounded_capacity(n_kv, 13, &cursor));
     for _ in 0..n_kv {
         let key = read_string(&mut cursor)?;
@@ -267,9 +304,23 @@ pub fn parse_header(data: &[u8]) -> Result<GgufHeader, String> {
         kv_pairs.push(GgufKv { key, value });
     }
 
+    validate_count(n_tensors, 24, &cursor, "n_tensors")?;
     let mut tensor_infos = Vec::with_capacity(bounded_capacity(n_tensors, 24, &cursor));
     for _ in 0..n_tensors {
         tensor_infos.push(read_tensor_info(&mut cursor)?);
+    }
+
+    let mut kv_names = std::collections::HashSet::with_capacity(kv_pairs.len());
+    for kv in &kv_pairs {
+        if !kv_names.insert(kv.key.as_str()) {
+            return Err(format!("chave GGUF duplicada: {}", kv.key));
+        }
+    }
+    let mut tensor_names = std::collections::HashSet::with_capacity(tensor_infos.len());
+    for tensor in &tensor_infos {
+        if !tensor_names.insert(tensor.name.as_str()) {
+            return Err(format!("tensor GGUF duplicado: {}", tensor.name));
+        }
     }
 
     let data_offset = cursor.position();
@@ -301,5 +352,34 @@ mod tests {
         data.extend_from_slice(&1u64.to_le_bytes());
         data.extend_from_slice(&u64::MAX.to_le_bytes());
         assert!(parse_header(&data).is_err());
+    }
+
+    #[test]
+    fn parser_recusa_versao_e_array_aninhado() {
+        let mut bad_version = Vec::new();
+        bad_version.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
+        bad_version.extend_from_slice(&999u32.to_le_bytes());
+        bad_version.extend_from_slice(&0u64.to_le_bytes());
+        bad_version.extend_from_slice(&0u64.to_le_bytes());
+        assert!(parse_header(&bad_version).is_err());
+
+        // KV com arrays aninhados além do limite. Cada nível consome
+        // tipo do elemento e comprimento, sem precisar de payload grande.
+        let mut nested = Vec::new();
+        nested.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
+        nested.extend_from_slice(&3u32.to_le_bytes());
+        nested.extend_from_slice(&0u64.to_le_bytes());
+        nested.extend_from_slice(&1u64.to_le_bytes());
+        nested.extend_from_slice(&1u64.to_le_bytes());
+        nested.push(b'x');
+        nested.extend_from_slice(&9u32.to_le_bytes());
+        for _ in 0..16 {
+            nested.extend_from_slice(&9u32.to_le_bytes());
+            nested.extend_from_slice(&1u64.to_le_bytes());
+        }
+        nested.extend_from_slice(&4u32.to_le_bytes());
+        nested.extend_from_slice(&1u64.to_le_bytes());
+        nested.extend_from_slice(&7u32.to_le_bytes());
+        assert!(parse_header(&nested).is_err());
     }
 }

@@ -43,20 +43,20 @@ fn decode_cnt_formula(q: u16) -> f32 {
 /// Tabelas geradas em runtime pela mesma fórmula e pela mesma libm do
 /// processo. Isso preserva os bits de `decode_cnt` e da transição de
 /// incremento unitário sem pagar `exp_m1`/`ln_1p` por candidato.
-static DECODE_CNT: std::sync::LazyLock<Box<[f32; 65536]>> = std::sync::LazyLock::new(|| {
-    let mut table = Box::new([0.0f32; 65536]);
+static DECODE_CNT: std::sync::LazyLock<Box<[f32]>> = std::sync::LazyLock::new(|| {
+    let mut table = vec![0.0f32; 65536];
     for (q, value) in table.iter_mut().enumerate() {
         *value = decode_cnt_formula(q as u16);
     }
-    table
+    table.into_boxed_slice()
 });
 
-static NEXT_CNT: std::sync::LazyLock<Box<[u16; 65536]>> = std::sync::LazyLock::new(|| {
-    let mut table = Box::new([0u16; 65536]);
+static NEXT_CNT: std::sync::LazyLock<Box<[u16]>> = std::sync::LazyLock::new(|| {
+    let mut table = vec![0u16; 65536];
     for (q, value) in table.iter_mut().enumerate() {
         *value = encode_cnt(DECODE_CNT[q] + 1.0);
     }
-    table
+    table.into_boxed_slice()
 });
 
 #[inline]
@@ -541,6 +541,7 @@ mod tests {
         for q in 0..=u16::MAX {
             assert_eq!(decode_cnt(q).to_bits(), decode_cnt_formula(q).to_bits());
             assert_eq!(NEXT_CNT[q as usize], encode_cnt(decode_cnt_formula(q) + 1.0));
+            assert_eq!(encode_cnt(decode_cnt(q)), q);
         }
         assert_eq!(NEXT_CNT[u16::MAX as usize], u16::MAX);
     }
