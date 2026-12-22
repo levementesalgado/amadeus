@@ -10,12 +10,13 @@ cada número continua pertencendo ao documento e ao comando que o produziram.
   (`main` após o PR 2 de otimização fase 1). A auditoria anterior partiu
   de `ac06fb7` e corrigiu a compilação com empréstimo disjunto em
   `HyperCube::lookup_ctx_impl`, sem mudança de semântica.
-- Contagem em 2026-12-22: 15 arquivos em `tests/`, 81 testes anotados em
-  `tests/` e 53 testes anotados em `src/`, total 134. Método: linhas com
-  `#[test]` no início, com indentação opcional, em arquivos `.rs` de cada
-  árvore; 0 `#[ignore]`. A contagem anterior, 113 em 2026-12-21, era 81
-  mais 32 e ficou defasada com os testes do PR 2. Contagem anotada não é
-  execução: o resultado de suíte do PR 2 foi 134 testes em release.
+- Contagem em 2026-12-22, após a fase pré-julgamento: 16 arquivos em
+  `tests/`, 91 testes anotados em `tests/` e 53 testes anotados em `src/`,
+  total 144. Método: linhas com `#[test]` no início, com indentação
+  opcional, em arquivos `.rs` de cada árvore; 0 `#[ignore]`. A contagem
+  anterior, 113 em 2026-12-21, era 81 mais 32 e ficou defasada com os
+  testes do PR 2. Contagem anotada não é execução: o resultado de suíte do
+  PR 2 foi 134 testes em release, antes dos 10 testes de formato desta fase.
 - Hashes SHA-256 conferidos nesta rodada:
   - `Cargo.lock`: `760ee026982777fc5c4ba7361e363fe51afc0509a9673e27d58d5493df47bdef`
   - `data/morfessor_roots.txt`: `52ac2e31923363362cb45f1ffd2e9ea498c3a528651e739807f2d8179df271bd`
