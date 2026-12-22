@@ -50,6 +50,9 @@ pub struct FactoredCube {
     pub views: Vec<HyperCube>,
     pub weights: Vec<f32>,
     pub names: Vec<String>,
+    /// Contadores de explore da amostragem direta fatorada.
+    pub explore_tentativas: u64,
+    pub explore_disparos: u64,
 }
 
 impl FactoredCube {
@@ -67,11 +70,18 @@ impl FactoredCube {
             weights.push(s.weight / total);
             names.push(s.name);
         }
-        Self { views, weights, names }
+        Self { views, weights, names, explore_tentativas: 0, explore_disparos: 0 }
     }
 
     pub fn train(&mut self, tokens: &[Token7], clause_depths: &[u8]) {
         for v in &mut self.views { v.train(tokens, clause_depths); }
+    }
+
+    /// Zera contadores de diagnóstico das visões e da amostragem direta.
+    pub fn reset_contadores_diagnostico(&mut self) {
+        self.explore_tentativas = 0;
+        self.explore_disparos = 0;
+        for v in &mut self.views { v.reset_contadores_diagnostico(); }
     }
 
     /// Estima os pesos das visões em held-out (M-step simples: cada visão
@@ -131,7 +141,9 @@ impl FactoredCube {
             let d = v.lex_dist(history, clause_depths, None, 0.0);
             for (lex, p) in d { *out.entry(lex).or_insert(0.0) += w * p; }
         }
-        let sum: f32 = out.values().sum();
+        let mut chaves: Vec<u32> = out.keys().copied().collect();
+        chaves.sort_unstable();
+        let sum: f32 = chaves.iter().map(|k| out[k]).sum();
         if sum <= 0.0 { return HashMap::new(); }
         for v in out.values_mut() { *v /= sum; }
         out
@@ -168,7 +180,9 @@ impl FactoredCube {
     pub fn sample_lex_modulated(&mut self, history: &[Token7], clause_depths: &[u8], temp: f32, explore: f32, rng: &mut fastrand::Rng) -> u32 {
         let dist = self.lex_dist(history, clause_depths);
         if dist.is_empty() { return 0; }
+        self.explore_tentativas += 1;
         if rng.f32() < explore {
+            self.explore_disparos += 1;
             let mut items: Vec<(u32, f64)> = dist.iter().map(|(&k, &v)| (k, v as f64)).filter(|(_, v)| *v > 0.0).collect();
             if items.is_empty() { return 0; }
             items.sort_unstable_by_key(|&(k, _)| k);
@@ -179,14 +193,14 @@ impl FactoredCube {
             return items.last().map(|x| x.0).unwrap_or(0);
         }
         let t = temp.max(0.01);
-        let mut sum = 0.0f64;
         let mut probs: Vec<(u32, f64)> = Vec::new();
         for (&lx, &prob) in &dist {
             let w = (prob as f64).powf(1.0 / t as f64);
-            if w > 0.0 { sum += w; probs.push((lx, w)); }
+            if w > 0.0 { probs.push((lx, w)); }
         }
-        if sum <= 0.0 { return 0; }
         probs.sort_unstable_by_key(|&(lx, _)| lx);
+        let sum: f64 = probs.iter().map(|(_, w)| *w).sum();
+        if sum <= 0.0 { return 0; }
         let mut r = rng.f64() * sum;
         for &(lx, w) in &probs { r -= w; if r <= 0.0 { return lx; } }
         probs.last().map(|x| x.0).unwrap_or(0)
@@ -209,7 +223,10 @@ impl FactoredCube {
         if dist.is_empty() { return 0; }
         // marginaliza por classe
         let mut by_cls: HashMap<u8, f64> = HashMap::new();
-        for (&lex, &p) in &dist {
+        let mut lex_ordenados: Vec<u32> = dist.keys().copied().collect();
+        lex_ordenados.sort_unstable();
+        for lex in lex_ordenados {
+            let p = dist[&lex];
             let c = lex_to_class.get(&lex).copied().unwrap_or(0);
             *by_cls.entry(c).or_insert(0.0) += p as f64;
         }

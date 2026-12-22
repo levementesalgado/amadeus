@@ -28,6 +28,14 @@
 //! - `--dois-fases`  geração em duas fases (classe→máscara→lex, Fase 2);
 //!                   exige `--sem-snn`, senão é ignorado com aviso
 //! - `--verboso`     imprime os ids/morph por token
+//! - `--diagnostico-mecanismo` massa, entropia, suporte e explore opt-in
+//! - `--superficie-lex-morph` realiza forma pelo par lex e morph
+//! - `--explore-gramatical-ponderado` explore T2/T3 por contagem
+//! - `--mistura-t2-multi-hop` mistura distribuições no T2 multi-hop
+//! - `--reset-geracao` reseta estado e RNG por repetição
+//! - `--hier-shards` religa shards sentence, paragraph e text
+//! - `--temp-cubo`, `--temp-t2`, `--temp-t3`, `--temp-coesao`
+//! - `--explore-cubo`, `--explore-t2`, `--explore-t3`, `--explore-snn`
 
 use amadeus::amadeus_m::compiler::guess_class;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
@@ -65,6 +73,20 @@ struct Cfg {
     snn_fatorado: bool,
     /// Decodificação restrita ao suporte de ordem 2 (`--restrito`).
     restrito: bool,
+    diagnostico_mecanismo: bool,
+    superficie_lex_morph: bool,
+    explore_gramatical_ponderado: bool,
+    mistura_t2_multi_hop: bool,
+    reset_geracao: bool,
+    hier_shards: bool,
+    temp_cubo: Option<f32>,
+    temp_t2: Option<f32>,
+    temp_t3: Option<f32>,
+    temp_coesao: Option<f32>,
+    explore_cubo: Option<f32>,
+    explore_t2: Option<f32>,
+    explore_t3: Option<f32>,
+    explore_snn: Option<f32>,
     prompt: String,
 }
 
@@ -90,6 +112,11 @@ fn uso() -> ! {
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
          \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
          \x20      --continuar  --top-p P  --ctx W  --snn-fatorado  --restrito  --verboso\n\
+         \x20      --diagnostico-mecanismo  --superficie-lex-morph\n\
+         \x20      --explore-gramatical-ponderado  --mistura-t2-multi-hop\n\
+         \x20      --reset-geracao  --hier-shards\n\
+         \x20      --temp-cubo T  --temp-t2 T  --temp-t3 T  --temp-coesao T\n\
+         \x20      --explore-cubo E  --explore-t2 E  --explore-t3 E  --explore-snn E\n\
          \n\
          --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
          \x20        dentro do suporte coeso. 0 = coesão pura (padrão).\n\
@@ -118,6 +145,20 @@ fn parse_args() -> Cfg {
         ctx: 0.0,
         snn_fatorado: false,
         restrito: false,
+        diagnostico_mecanismo: false,
+        superficie_lex_morph: false,
+        explore_gramatical_ponderado: false,
+        mistura_t2_multi_hop: false,
+        reset_geracao: false,
+        hier_shards: false,
+        temp_cubo: None,
+        temp_t2: None,
+        temp_t3: None,
+        temp_coesao: None,
+        explore_cubo: None,
+        explore_t2: None,
+        explore_t3: None,
+        explore_snn: None,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -144,6 +185,20 @@ fn parse_args() -> Cfg {
             "--top-p" => cfg.top_p = val("--top-p").parse().unwrap_or(0.0),
             "--snn-fatorado" => cfg.snn_fatorado = true,
             "--restrito" => cfg.restrito = true,
+            "--diagnostico-mecanismo" => cfg.diagnostico_mecanismo = true,
+            "--superficie-lex-morph" => cfg.superficie_lex_morph = true,
+            "--explore-gramatical-ponderado" => cfg.explore_gramatical_ponderado = true,
+            "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
+            "--reset-geracao" => cfg.reset_geracao = true,
+            "--hier-shards" => cfg.hier_shards = true,
+            "--temp-cubo" => cfg.temp_cubo = val("--temp-cubo").parse().ok(),
+            "--temp-t2" => cfg.temp_t2 = val("--temp-t2").parse().ok(),
+            "--temp-t3" => cfg.temp_t3 = val("--temp-t3").parse().ok(),
+            "--temp-coesao" => cfg.temp_coesao = val("--temp-coesao").parse().ok(),
+            "--explore-cubo" => cfg.explore_cubo = val("--explore-cubo").parse().ok(),
+            "--explore-t2" => cfg.explore_t2 = val("--explore-t2").parse().ok(),
+            "--explore-t3" => cfg.explore_t3 = val("--explore-t3").parse().ok(),
+            "--explore-snn" => cfg.explore_snn = val("--explore-snn").parse().ok(),
             "--ctx" => {
                 cfg.ctx = val("--ctx").parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0)
             }
@@ -303,14 +358,14 @@ impl Lexico {
         (tokens, desconhecidas, resgatadas)
     }
 
-fn decompilar(g: &TripleGrammar, tokens: &[Token7]) -> String {
+fn decompilar_desde(g: &mut TripleGrammar, tokens: &[Token7], inicio_contagem: usize) -> String {
         let mut palavras: Vec<String> = Vec::new();
         // Fim de sentença interno (lex 0) vira ponto e a próxima palavra
         // começa outra frase (Fase 7: `--continuar` encadeia sentenças;
         // antes o primeiro 0 truncava a saída). `fim_frase` guarda o
         // índice absoluto da palavra que termina a frase.
         let mut fim_frase: Vec<usize> = Vec::new();
-        for t in tokens {
+        for (indice, t) in tokens.iter().enumerate() {
             if t.lex == 0 {
                 if !palavras.is_empty() {
                     let idx = palavras.len() - 1;
@@ -320,8 +375,12 @@ fn decompilar(g: &TripleGrammar, tokens: &[Token7]) -> String {
                 }
                 continue;
             }
+            let forma_owned;
             let forma = if t.lex == LEX_UNK {
                 "<unk>"
+            } else if indice >= inicio_contagem && g.realizacao_lex_morph {
+                forma_owned = g.realizar_forma(t.lex, t.morph);
+                if forma_owned.is_empty() { "?" } else { forma_owned.as_str() }
             } else {
                 g.lex_forms
                     .get(t.lex as usize)
@@ -560,6 +619,7 @@ fn main() {
     println!("▸ carregando {}", cfg.modelo);
     let mut g = TripleGrammar::new(3);
     g.shard_dir = cfg.shards.clone();
+    g.hier_shards_opt_in = cfg.hier_shards;
     let t0 = Instant::now();
     if let Err(e) = g.load_gguf(&cfg.modelo) {
         eprintln!("erro ao carregar modelo: {e}");
@@ -575,6 +635,18 @@ fn main() {
     g.snn_ctx_weight = cfg.ctx;
     g.snn_factored = cfg.snn_fatorado;
     g.restrito = cfg.restrito;
+    g.diagnostico_mecanismo = cfg.diagnostico_mecanismo;
+    g.realizacao_lex_morph = cfg.superficie_lex_morph;
+    g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
+    g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
+    g.temp_cubo = cfg.temp_cubo;
+    g.temp_t2 = cfg.temp_t2;
+    g.temp_t3 = cfg.temp_t3;
+    g.temp_coesao = cfg.temp_coesao;
+    g.explore_cubo = cfg.explore_cubo;
+    g.explore_t2 = cfg.explore_t2;
+    g.explore_t3 = cfg.explore_t3;
+    g.explore_snn = cfg.explore_snn;
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
 
@@ -667,7 +739,9 @@ fn main() {
     let mut seqs: Vec<Vec<Token7>> = Vec::new();
 
     for rep in 0..cfg.reps {
-        // Varia a semente por repetição, mantendo a primeira igual ao `--seed`.
+        if cfg.reset_geracao {
+            g.reset_estado_geracao(Some(cfg.seed.wrapping_add(rep as u64)));
+        }
 
         let inicio = Instant::now();
         let saida = if cfg.comparar {
@@ -678,9 +752,9 @@ fn main() {
                 Vec::new()
             };
             println!();
-            println!("[{rep}] cascata: {}", Lexico::decompilar(&g, &cascata));
+            println!("[{rep}] cascata: {}", Lexico::decompilar_desde(&mut g, &cascata, seed.len()));
             if !snn.is_empty() {
-                println!("[{rep}] snn:     {}", Lexico::decompilar(&g, &snn));
+                println!("[{rep}] snn:     {}", Lexico::decompilar_desde(&mut g, &snn, seed.len()));
             }
             None
         } else if usar_snn {
@@ -729,7 +803,7 @@ fn main() {
             let novos = out.len().saturating_sub(seed.len());
             seqs.push(out.clone());
             println!();
-            println!("[{rep}] {}", Lexico::decompilar(&g, &out));
+            println!("[{rep}] {}", Lexico::decompilar_desde(&mut g, &out, seed.len()));
             if cfg.verboso {
                 println!("      {} tokens novos", novos);
             }
@@ -776,6 +850,60 @@ fn main() {
         total,
         tokens as f64 / total.max(1e-9)
     );
+    if cfg.superficie_lex_morph {
+        let total_superficie = g.superficie_acertos + g.superficie_fallbacks;
+        println!(
+            "▸ superfície lex+morph: acertos {}/{} ({:.1}%) | fallbacks {}",
+            g.superficie_acertos,
+            total_superficie,
+            if total_superficie > 0 {
+                g.superficie_acertos as f64 / total_superficie as f64 * 100.0
+            } else {
+                0.0
+            },
+            g.superficie_fallbacks
+        );
+    }
+    if cfg.diagnostico_mecanismo {
+        let d = &g.diagnostico;
+        let n = d.amostras_massa.max(1) as f64;
+        let ordens: Vec<String> = d
+            .soma_fracoes_ordem
+            .iter()
+            .enumerate()
+            .map(|(i, soma)| format!("ordem{}={:.6}", i + 1, soma / n))
+            .collect();
+        println!(
+            "▸ diagnóstico mecanismo: amostras={} {} unigrama={:.6} graph={:.6} podada_rel={:.6} entropia_bits={:.4} suporte_medio={:.1} candidato_suporte={}/{} prob_candidato_media={:.6}",
+            d.amostras_massa,
+            ordens.join(" "),
+            d.soma_fracao_unigrama / n,
+            d.soma_fracao_graph / n,
+            d.soma_fracao_podada_relativa / n,
+            d.soma_entropia_bits / n,
+            d.soma_suporte as f64 / n,
+            d.candidato_no_suporte,
+            d.candidato_total,
+            if d.candidato_total > 0 {
+                d.soma_prob_candidato / d.candidato_total as f64
+            } else {
+                0.0
+            }
+        );
+        println!(
+            "▸ explore por etapa: cubo={}/{} t2={}/{} t3={}/{} snn={}/{} fatorado={}/{}",
+            g.hier.clause.explore_disparos,
+            g.hier.clause.explore_tentativas,
+            d.explore_t2_disparos,
+            d.explore_t2_tentativas,
+            d.explore_t3_disparos,
+            d.explore_t3_tentativas,
+            d.explore_snn_disparos,
+            d.explore_snn_tentativas,
+            g.factored.as_ref().map(|f| f.explore_disparos).unwrap_or(0),
+            g.factored.as_ref().map(|f| f.explore_tentativas).unwrap_or(0)
+        );
+    }
     let (lk, ht) = (g.hier.clause.lookups, g.hier.clause.hits);
     if lk > 0 {
         println!(
