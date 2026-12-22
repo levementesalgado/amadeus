@@ -47,7 +47,7 @@ branch `transformer-orfao` (Fase 3); `quant/` e `tensor/` ficaram na
 | `HierarchicalCubo` (clause 9 / sentence 4 / paragraph 64 / text 4) | 4 níveis; resumos sobem | `hierarchical.rs` |
 | `FactoredCube` (lex4 + cls9 + mix4) + `generate_two_phase` | Bilmes–Kirchhoff; Brown et al. (classe escolhe slot, léxico por último) | `factored.rs`, `triple_grammar.rs` |
 | `SNN` (7 POS, STDP) + `generate_with_snn` | entra no 3º passo, repondera T3; **fora da PPL** (pré-SNN). Persistida no GGUF, usada por `gerar` se salva | `snn.rs`, `triple_grammar.rs:1259` |
-| `TripleGrammar` (`lex_forms` + `form_to_id` + `lexicon.all`, lambdas por faixa) | grafo, T2/T3, save/load GGUF v5, lambdas por faixa (f/med/rara) | `triple_grammar.rs` |
+| `TripleGrammar` (`lex_forms` + `form_to_id` + `lexicon.all`, lambdas por faixa) | grafo, T2/T3, save/load GGUF v6 com leitura v5, lambdas por faixa (f/med/rara) | `triple_grammar.rs` |
 | `GGUF` / `quant` / `tensor` | `amadeus.lexicon.*`, `cubo.*.blob`, `factored.*.blob`, `snn.*`; ops tensoriais compartilhadas | `quant/`, `tensor/` |
 | `hako` | emite Hako (DSL que transpila para Rust) a partir do IR de kernels Amadeus; validado pelo compilador Hako | `hako/mod.rs` |
 

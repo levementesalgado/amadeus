@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use memmap2::Mmap;
-use crate::quant::gguf::parse_header;
+use crate::quant::gguf::{parse_header, GgufValue};
 use super::embedding_compressor::{EmbeddingCompressor, interpolate_graphs};
 
 /// Loader dual-GGUF: mmap simultâneo de grammar + modelo comercial
@@ -83,21 +83,114 @@ impl DualGgufLoader {
             }
         }
 
-        // Ler lexicon.forms
+        // Ler lexicon.forms com o stride da versão do formato.
+        //
+        // v5 e legado sem KV: registro de 30 bytes, id u32 no byte 0,
+        // morph u16 no byte 4, classe u32 no byte 6, estilo u32 no byte
+        // 10. O shape [n, 8] prometia 32 bytes por registro, então ler
+        // com stride 32 desalinhava tudo depois do primeiro registro e
+        // classe e estilo saíam zerados.
+        // v6: registro de 32 bytes, quatro u32 e quatro u32 reservados.
+        //
+        // O tensor não guarda a forma textual. As formas reais vêm do KV
+        // `amadeus.lexicon.all`, com fallback para o KV
+        // `amadeus.lexicon.forms` por id. Sem nenhum KV, restam chaves
+        // sintéticas `form_i`, mas os campos numéricos ficam corretos.
+        let format_version = grammar_header.kv_pairs.iter()
+            .find(|kv| kv.key == "amadeus.format_version")
+            .and_then(|kv| match &kv.value {
+                GgufValue::U32(v) => Some(*v),
+                GgufValue::U64(v) => u32::try_from(*v).ok(),
+                _ => None,
+            })
+            .unwrap_or(5);
+        if format_version > 6 {
+            return Err(format!(
+                "formato GGUF v{format_version} mais novo que o suportado v6"
+            ));
+        }
+        let mut registros: Vec<(u32, u16, u8, u16)> = Vec::new();
         if let Some(info) = grammar_header.tensor_infos.iter().find(|t| t.name == "lexicon.forms") {
-            let start = grammar_header.data_offset as usize + info.offset as usize;
-            let n_forms = info.shape[0] as usize;
-            let row_size = 8 * 4; // 8 u32s per row
-            if start + n_forms * row_size <= grammar_data.len() {
-                let raw = &grammar_data[start..start + n_forms * row_size];
-                for (i, chunk) in raw.chunks_exact(row_size).enumerate() {
-                    let id = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
-                    let morph = u16::from_le_bytes(chunk[4..6].try_into().unwrap());
-                    let cls = u8::from_le_bytes(chunk[8..9].try_into().unwrap());
-                    let sty = u16::from_le_bytes(chunk[12..14].try_into().unwrap());
-                    let form = format!("form_{}", i);
-                    lexicon.insert(form, (id, morph, cls, sty));
+            let n_forms = info.shape.first().copied().unwrap_or(0);
+            let row_size: u64 = if format_version >= 6 { 32 } else { 30 };
+            let start = grammar_header.data_offset.checked_add(info.offset);
+            let byte_size = n_forms.checked_mul(row_size);
+            if let (Some(start), Some(byte_size)) = (start, byte_size) {
+                if let Some(end) = start.checked_add(byte_size) {
+                    if end <= grammar_data.len() as u64 {
+                        let raw = &grammar_data[start as usize..end as usize];
+                        for chunk in raw.chunks_exact(row_size as usize) {
+                            let id = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+                            let (morph, cls, sty) = if format_version >= 6 {
+                                (
+                                    u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as u16,
+                                    u32::from_le_bytes(chunk[8..12].try_into().unwrap()) as u8,
+                                    u32::from_le_bytes(chunk[12..16].try_into().unwrap()) as u16,
+                                )
+                            } else {
+                                (
+                                    u16::from_le_bytes(chunk[4..6].try_into().unwrap()),
+                                    u32::from_le_bytes(chunk[6..10].try_into().unwrap()) as u8,
+                                    u32::from_le_bytes(chunk[10..14].try_into().unwrap()) as u16,
+                                )
+                            };
+                            registros.push((id, morph, cls, sty));
+                        }
+                    }
                 }
+            }
+        }
+
+        // Estilo e classe por (id, morph), vindos do tensor. Formas que
+        // compartilham id e morph dividem o mesmo registro numérico.
+        let mut por_id_morph: HashMap<(u32, u16), (u8, u16)> = HashMap::new();
+        let mut por_id: HashMap<u32, (u16, u8, u16)> = HashMap::new();
+        for &(id, morph, cls, sty) in &registros {
+            por_id_morph.entry((id, morph)).or_insert((cls, sty));
+            por_id.entry(id).or_insert((morph, cls, sty));
+        }
+
+        let kv_string = |key: &str| -> Option<String> {
+            grammar_header.kv_pairs.iter()
+                .find(|kv| kv.key == key)
+                .and_then(|kv| match &kv.value {
+                    GgufValue::String(s) => Some(s.clone()),
+                    _ => None,
+                })
+        };
+        if let Some(all) = kv_string("amadeus.lexicon.all") {
+            for line in all.lines() {
+                let mut it = line.split('\t');
+                let form = it.next().unwrap_or("");
+                let id: u32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let morph: u16 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                if form.is_empty() {
+                    continue;
+                }
+                let (cls, sty) = por_id_morph.get(&(id, morph)).copied()
+                    .unwrap_or_else(|| {
+                        let cls = lex_to_class.get(&id).copied().unwrap_or(0);
+                        (cls, 0)
+                    });
+                lexicon.entry(form.to_string()).or_insert((id, morph, cls, sty));
+            }
+        }
+        if lexicon.is_empty() {
+            if let Some(forms) = kv_string("amadeus.lexicon.forms") {
+                for (id, form) in forms.split('\n').enumerate() {
+                    if form.is_empty() {
+                        continue;
+                    }
+                    let id = id as u32;
+                    let (morph, cls, sty) = por_id.get(&id).copied()
+                        .unwrap_or((0, lex_to_class.get(&id).copied().unwrap_or(0), 0));
+                    lexicon.entry(form.to_string()).or_insert((id, morph, cls, sty));
+                }
+            }
+        }
+        if lexicon.is_empty() {
+            for (i, &(id, morph, cls, sty)) in registros.iter().enumerate() {
+                lexicon.insert(format!("form_{i}"), (id, morph, cls, sty));
             }
         }
 

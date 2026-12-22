@@ -297,8 +297,8 @@ fn write_shard(
 pub struct ShardStore {
     dir: PathBuf,
     /// Prefixo dos arquivos escritos por este store. Vazio = nome canônico
-    /// (`00000.cuboshard`), usado pelo CUBO `clause`, que é o único lido na
-    /// inferência. Os demais níveis usam prefixo próprio (`sentence_`, …)
+    /// (`00000.cuboshard`), usado pelo CUBO `clause`, que é o único religado
+    /// por padrão na inferência. Os demais níveis usam prefixo próprio (`sentence_`, …)
     /// para não colidirem no mesmo diretório de spill.
     prefixo: String,
     shards: Vec<Shard>,
@@ -336,9 +336,22 @@ impl ShardStore {
     /// Carrega os shards canônicos de um diretório (nome só de dígitos), em
     /// ordem lexicográfica. Arquivos com prefixo de outro nível são ignorados:
     /// eles pertencem a sentence/paragraph/text e contaminariam o CUBO
-    /// `clause`, que é o único consultado na inferência.
+    /// `clause`, que é o único religado por padrão na inferência.
     pub fn open_dir(dir: impl AsRef<Path>) -> std::io::Result<Self> {
+        Self::open_dir_prefixado(dir, "")
+    }
+
+    /// Carrega os shards de um nível prefixado, por exemplo
+    /// `sentence_00000.cuboshard`, em ordem lexicográfica. Prefixo vazio é
+    /// o canônico do clause. Arquivos de outros níveis são ignorados.
+    /// Quem chama decide se religar o nível é desejado. O `load_gguf`
+    /// padrão não religa sentence, paragraph nem text.
+    pub fn open_dir_prefixado(
+        dir: impl AsRef<Path>,
+        prefixo: impl Into<String>,
+    ) -> std::io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
+        let prefixo = prefixo.into();
         let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)?
             .filter_map(|e| e.ok())
             .map(|e| e.path())
@@ -346,7 +359,17 @@ impl ShardStore {
             .filter(|p| {
                 p.file_stem()
                     .and_then(|s| s.to_str())
-                    .map(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                    .map(|s| {
+                        let resto = if prefixo.is_empty() {
+                            Some(s)
+                        } else {
+                            s.strip_prefix(&prefixo)
+                                .and_then(|r| r.strip_prefix('_'))
+                        };
+                        resto
+                            .map(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+                            .unwrap_or(false)
+                    })
                     .unwrap_or(false)
             })
             .collect();
@@ -361,7 +384,7 @@ impl ShardStore {
         }
         Ok(Self {
             dir,
-            prefixo: String::new(),
+            prefixo,
             shards,
         })
     }
