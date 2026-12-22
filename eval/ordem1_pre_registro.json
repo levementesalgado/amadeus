@@ -1,0 +1,182 @@
+{
+  "versao": 1,
+  "data": "2026-12-22",
+  "base_main": "9a1f98d3bb841d14b5168ac0bb9bd109b2ad55cd",
+  "pergunta": "Peso de unigrama, support minimo e poda minima explicam a massa clause dominada por unigrama e a massa quase nula de ordem 2 ou maior?",
+  "escopo_tratamento": "somente cubo clause",
+  "padrao": {
+    "peso_unigrama": 0.1,
+    "support_minimo": 500.0,
+    "poda_minima": 2.0
+  },
+  "grade_primaria": {
+    "peso_unigrama": [
+      0.1,
+      0.03,
+      0.01,
+      0.003
+    ],
+    "support_minimo": [
+      500.0,
+      100.0,
+      20.0,
+      5.0
+    ],
+    "poda_minima": [
+      2.0,
+      1.0
+    ],
+    "celulas": 32
+  },
+  "celulas_diagnosticas_extremas": [
+    {
+      "nome": "extremo_sem_unigrama",
+      "peso_unigrama": 0.0,
+      "support_minimo": 500.0,
+      "poda_minima": 2.0
+    },
+    {
+      "nome": "extremo_support_1",
+      "peso_unigrama": 0.1,
+      "support_minimo": 1.0,
+      "poda_minima": 2.0
+    },
+    {
+      "nome": "extremo_sem_poda",
+      "peso_unigrama": 0.1,
+      "support_minimo": 500.0,
+      "poda_minima": 0.0
+    },
+    {
+      "nome": "extremo_contexto_maximo",
+      "peso_unigrama": 0.0,
+      "support_minimo": 1.0,
+      "poda_minima": 1.0
+    },
+    {
+      "nome": "extremo_contexto_quase_maximo",
+      "peso_unigrama": 0.001,
+      "support_minimo": 1.0,
+      "poda_minima": 1.0
+    }
+  ],
+  "etapa_a_heldout": {
+    "fonte_split": "docs/manifesto-artefatos/split-mistura-v7.txt",
+    "secao": "wiki_held_out",
+    "artigos": 48,
+    "selecao": "menores SHA-256 de seed, byte zero e nome do artigo, com desempate por nome",
+    "seed_selecao": 20261222,
+    "max_tokens_brutos_por_artigo": 1500,
+    "frases": "split por ponto, exclamacao e interrogacao, descarte de frase com ate 10 caracteres e filtro historico de frase em ingles",
+    "compilacao": "somente formas do inventario persistido no GGUF, sem criar id novo",
+    "oov": "fronteira de segmento, contado e excluido como alvo e contexto",
+    "modelos": [
+      "v11",
+      "v12"
+    ],
+    "endpoint_primario": "delta pareado de NLL do token ouro na distribuicao clause crua sem GRAPH, contra baseline, media por artigo",
+    "endpoint_secundario": "delta pareado de NLL legado de prob_lex_fast_with_sum, mesma unidade",
+    "bootstrap": {
+      "unidade": "artigo",
+      "reamostragens": 10000,
+      "seed": 20261222,
+      "intervalo": 0.95
+    },
+    "multiplicidade": "Holm nas 31 comparacoes primarias contra baseline, por modelo",
+    "limite": "held-out reutilizado na estimacao historica das bandas, valido para mecanismo pareado e nao para promover padrao",
+    "piso_probabilidade": 1e-12,
+    "zeros": "probabilidade zero entra no NLL com piso 1e-12 e taxa de zero reportada separadamente"
+  },
+  "etapa_b_geracao": {
+    "selecao_finalistas": [
+      "baseline",
+      "melhor delta NLL primario no v11 entre celulas primarias",
+      "melhor delta NLL primario no v11 com fracao media de unigrama entre 0.20 e 0.60",
+      "maior massa media de ordem 2 ou maior no v11 entre celulas primarias com delta NLL menor ou igual a zero",
+      "melhor canto de um fator so para peso de unigrama no v11",
+      "melhor canto de um fator so para support no v11",
+      "melhor canto de um fator so para poda no v11"
+    ],
+    "max_finalistas": 7,
+    "prompts_desenvolvimento": [
+      "dev-enc-01",
+      "dev-tec-01",
+      "dev-bio-01",
+      "dev-geo-01",
+      "dev-nar-01",
+      "dev-cau-01",
+      "dev-ref-01",
+      "dev-fora-01",
+      "dev-longo-01",
+      "dev-amb-01",
+      "dev-num-01",
+      "dev-dialogo-01"
+    ],
+    "sondas": [
+      "sonda-ref-01",
+      "sonda-top-01",
+      "sonda-fato-01",
+      "sonda-fora-01",
+      "sonda-rep-01",
+      "sonda-num-01"
+    ],
+    "seeds": [
+      7,
+      101,
+      1009
+    ],
+    "n": 60,
+    "explore": 0.0,
+    "diagnostico_mecanismo": true,
+    "reset_geracao": true,
+    "continuar": true,
+    "modo_primario": "--ctx 1.0",
+    "modos_secundarios": [
+      "cascata --sem-snn em baseline, melhor NLL e melhor faixa de unigrama",
+      "SNN pura como controle negativo em baseline e melhor NLL",
+      "superficie lex e morph em baseline e melhor NLL no modo primario"
+    ],
+    "fatorado": "fora da grade de guardas pelo custo e porque o tratamento tem escopo clause; equivalencia desligada continua obrigatoria",
+    "metricas": [
+      "massa por ordem e componente",
+      "hit rate por ordem",
+      "entropia",
+      "suporte",
+      "poda relativa",
+      "lastro",
+      "distinct 1 a 4",
+      "loop de 4 gramas",
+      "maior ngrama repetido",
+      "taxa de numero",
+      "markup",
+      "codigo",
+      "pontuacao",
+      "eco do prompt",
+      "frases",
+      "palavras por frase",
+      "tempo de parede",
+      "tempo interno",
+      "fallback de superficie quando aplicavel"
+    ]
+  },
+  "criterios_decisao": {
+    "nll_material": "delta menor ou igual a -0.05 nats por token, intervalo bootstrap excluindo zero apos Holm e mesma direcao no v12",
+    "massa_material": "queda de pelo menos 0.35 na fracao media de unigrama, massa de ordem 2 ou maior de pelo menos 0.05 e pelo menos 10 vezes a baseline",
+    "guardas": "loop, distinct, numero, zeros do ouro, falhas e tempo limitam qualquer leitura favoravel",
+    "promocao": "nenhum parametro vira padrao nesta ordem",
+    "ordem_2": "necessaria se parametros nao explicarem ordem 2 ou se hit, soma de contexto e ouro ausente apontarem chave, profundidade ou fallback"
+  },
+  "artefatos": {
+    "v11_gguf_sha256": "ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50",
+    "v12_gguf_sha256": "a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514",
+    "corpus_manifest_sha256": "2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0"
+  },
+  "proibicoes": [
+    "nao abrir chave cega",
+    "nao abrir auditoria aberta",
+    "nao usar amostras cegas para ajuste",
+    "nao trocar padrao cientifico",
+    "nao apagar resultado negativo",
+    "nao versionar GGUF, shard, corpus ou pacote cego"
+  ]
+}
