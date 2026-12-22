@@ -10,6 +10,7 @@ caminhos e registros ligados ao pacote cego.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -680,87 +681,96 @@ def comando_gerar(args: argparse.Namespace) -> int:
     args.saida_jsonl.parent.mkdir(parents=True, exist_ok=True)
     modo_arquivo = "a" if args.retomar else "w"
     ambiente, removidas = ambiente_limpo()
-    total_planejado = 0
-    for _modo, _args_modo, condicoes, _superficie in planos:
-        total_planejado += len(modelos) * len(condicoes) * len(prompts) * len(seeds)
+    tarefas = []
+    for modelo, (caminho_modelo, shards) in modelos.items():
+        for modo, args_modo, condicoes, superficie in planos:
+            for condicao in condicoes:
+                for prompt in prompts:
+                    for seed in seeds:
+                        registro_base = {
+                            "modelo": modelo,
+                            "modo": modo,
+                            "superficie_lex_morph": superficie,
+                            "condicao": condicao["nome"],
+                            "prompt_id": prompt["id"],
+                            "seed": seed,
+                        }
+                        if chave_celula_geracao(registro_base) in chaves_existentes:
+                            continue
+                        comando = [
+                            str(args.bin),
+                            "--modelo", str(caminho_modelo),
+                            "--shards", str(shards),
+                            "--continuar",
+                            "--n", str(pre["etapa_b_geracao"]["n"]),
+                            "--seed", str(seed),
+                            "--explore", str(pre["etapa_b_geracao"]["explore"]),
+                            "--diagnostico-mecanismo",
+                            "--reset-geracao",
+                        ]
+                        comando.extend(args_modo)
+                        if superficie:
+                            comando.append("--superficie-lex-morph")
+                        comando.extend([
+                            "--peso-unigrama", str(condicao["peso_unigrama"]),
+                            "--support-minimo", str(condicao["support_minimo"]),
+                            "--poda-minima", str(condicao["poda_minima"]),
+                            prompt["prompt"],
+                        ])
+                        tarefas.append((registro_base, condicao, prompt, comando))
+    total_planejado = len(existentes) + len(tarefas)
     feitas = len(existentes)
+
+    def executar(tarefa):
+        registro_base, condicao, prompt, comando = tarefa
+        inicio = time.perf_counter()
+        processo = subprocess.run(
+            comando,
+            cwd=RAIZ,
+            env=ambiente,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        tempo_parede = time.perf_counter() - inicio
+        parse = parse_saida_gerar(processo.stdout)
+        texto = parse.pop("texto", "")
+        registro = dict(registro_base)
+        registro.update({
+            "papeis": condicao["papeis"],
+            "parametros": {
+                "peso_unigrama": condicao["peso_unigrama"],
+                "support_minimo": condicao["support_minimo"],
+                "poda_minima": condicao["poda_minima"],
+            },
+            "prompt": prompt["prompt"],
+            "comando": comando,
+            "ambiente_amadeus_removido": removidas,
+            "trabalhadores": args.trabalhadores,
+            "retorno": processo.returncode,
+            "ok": processo.returncode == 0 and bool(texto),
+            "tempo_parede_s": tempo_parede,
+            "texto": texto,
+            "texto_sha256": hashlib.sha256(texto.encode("utf-8")).hexdigest(),
+            "stdout": processo.stdout,
+            "stderr": processo.stderr,
+        })
+        registro.update(parse)
+        registro.update(metricas_geracao(prompt["prompt"], texto))
+        return registro
+
     with args.saida_jsonl.open(modo_arquivo, encoding="utf-8") as saida:
-        for modelo, (caminho_modelo, shards) in modelos.items():
-            for modo, args_modo, condicoes, superficie in planos:
-                for condicao in condicoes:
-                    for prompt in prompts:
-                        for seed in seeds:
-                            registro_base = {
-                                "modelo": modelo,
-                                "modo": modo,
-                                "superficie_lex_morph": superficie,
-                                "condicao": condicao["nome"],
-                                "prompt_id": prompt["id"],
-                                "seed": seed,
-                            }
-                            if chave_celula_geracao(registro_base) in chaves_existentes:
-                                continue
-                            comando = [
-                                str(args.bin),
-                                "--modelo", str(caminho_modelo),
-                                "--shards", str(shards),
-                                "--continuar",
-                                "--n", str(pre["etapa_b_geracao"]["n"]),
-                                "--seed", str(seed),
-                                "--explore", str(pre["etapa_b_geracao"]["explore"]),
-                                "--diagnostico-mecanismo",
-                                "--reset-geracao",
-                            ]
-                            comando.extend(args_modo)
-                            if superficie:
-                                comando.append("--superficie-lex-morph")
-                            comando.extend([
-                                "--peso-unigrama", str(condicao["peso_unigrama"]),
-                                "--support-minimo", str(condicao["support_minimo"]),
-                                "--poda-minima", str(condicao["poda_minima"]),
-                                prompt["prompt"],
-                            ])
-                            inicio = time.perf_counter()
-                            processo = subprocess.run(
-                                comando,
-                                cwd=RAIZ,
-                                env=ambiente,
-                                text=True,
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE,
-                                check=False,
-                            )
-                            tempo_parede = time.perf_counter() - inicio
-                            parse = parse_saida_gerar(processo.stdout)
-                            texto = parse.pop("texto", "")
-                            registro = dict(registro_base)
-                            registro.update({
-                                "papeis": condicao["papeis"],
-                                "parametros": {
-                                    "peso_unigrama": condicao["peso_unigrama"],
-                                    "support_minimo": condicao["support_minimo"],
-                                    "poda_minima": condicao["poda_minima"],
-                                },
-                                "prompt": prompt["prompt"],
-                                "comando": comando,
-                                "ambiente_amadeus_removido": removidas,
-                                "retorno": processo.returncode,
-                                "ok": processo.returncode == 0 and bool(texto),
-                                "tempo_parede_s": tempo_parede,
-                                "texto": texto,
-                                "texto_sha256": hashlib.sha256(texto.encode("utf-8")).hexdigest(),
-                                "stdout": processo.stdout,
-                                "stderr": processo.stderr,
-                            })
-                            registro.update(parse)
-                            registro.update(metricas_geracao(prompt["prompt"], texto))
-                            saida.write(json.dumps(registro, ensure_ascii=False, sort_keys=True) + "\n")
-                            saida.flush()
-                            existentes.append(registro)
-                            feitas += 1
-                            if feitas % 25 == 0 or feitas == total_planejado:
-                                print(f"geracao {feitas}/{total_planejado}", flush=True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.trabalhadores) as executor:
+            for registro in executor.map(executar, tarefas):
+                saida.write(json.dumps(registro, ensure_ascii=False, sort_keys=True) + "\n")
+                saida.flush()
+                existentes.append(registro)
+                feitas += 1
+                if feitas % 25 == 0 or feitas == total_planejado:
+                    print(f"geracao {feitas}/{total_planejado}", flush=True)
     resumo = resumir_geracao(existentes)
+    resumo["trabalhadores"] = args.trabalhadores
     args.resumo_json.parent.mkdir(parents=True, exist_ok=True)
     args.resumo_json.write_text(json.dumps(resumo, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps({"celulas": resumo["celulas"], "falhas": resumo["falhas"]}, sort_keys=True))
@@ -779,51 +789,56 @@ def comando_equivalencia(args: argparse.Namespace) -> int:
         ("duas_fases", ["--sem-snn", "--dois-fases"]),
     ]
     ambiente, removidas = ambiente_limpo()
-    registros = []
-    for modo, args_modo in modos:
-        for prompt in prompts:
-            saidas = {}
-            for rotulo, binario, explicito in (
-                ("base", args.bin_base, False),
-                ("branch_padrao", args.bin, False),
-                ("branch_explicito", args.bin, True),
-            ):
-                comando = [
-                    str(binario),
-                    "--modelo", str(args.modelo),
-                    "--shards", str(args.shards),
-                    "--continuar", "--n", "60", "--seed", "7", "--explore", "0",
-                    "--reset-geracao",
-                ]
-                comando.extend(args_modo)
-                if explicito:
-                    comando.extend(["--peso-unigrama", "0.1", "--support-minimo", "500", "--poda-minima", "2"])
-                comando.append(prompt["prompt"])
-                inicio = time.perf_counter()
-                processo = subprocess.run(
-                    comando, cwd=RAIZ, env=ambiente, text=True,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-                )
-                parse = parse_saida_gerar(processo.stdout)
-                texto = parse.get("texto", "")
-                saidas[rotulo] = {
-                    "comando": comando,
-                    "retorno": processo.returncode,
-                    "tempo_parede_s": time.perf_counter() - inicio,
-                    "texto": texto,
-                    "texto_sha256": hashlib.sha256(texto.encode("utf-8")).hexdigest(),
-                    "stdout": processo.stdout,
-                    "stderr": processo.stderr,
-                }
-            registros.append({
-                "modo": modo,
-                "prompt_id": prompt["id"],
-                "prompt": prompt["prompt"],
-                "base_igual_branch_padrao": saidas["base"]["texto_sha256"] == saidas["branch_padrao"]["texto_sha256"],
-                "branch_padrao_igual_explicito": saidas["branch_padrao"]["texto_sha256"] == saidas["branch_explicito"]["texto_sha256"],
-                "saidas": saidas,
-            })
-            print(f"equivalencia {modo} {prompt['id']}", flush=True)
+    tarefas = [(modo, args_modo, prompt) for modo, args_modo in modos for prompt in prompts]
+
+    def executar(tarefa):
+        modo, args_modo, prompt = tarefa
+        saidas = {}
+        for rotulo, binario, explicito in (
+            ("base", args.bin_base, False),
+            ("branch_padrao", args.bin, False),
+            ("branch_explicito", args.bin, True),
+        ):
+            comando = [
+                str(binario),
+                "--modelo", str(args.modelo),
+                "--shards", str(args.shards),
+                "--continuar", "--n", "60", "--seed", "7", "--explore", "0",
+                "--reset-geracao",
+            ]
+            comando.extend(args_modo)
+            if explicito:
+                comando.extend(["--peso-unigrama", "0.1", "--support-minimo", "500", "--poda-minima", "2"])
+            comando.append(prompt["prompt"])
+            inicio = time.perf_counter()
+            processo = subprocess.run(
+                comando, cwd=RAIZ, env=ambiente, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            )
+            parse = parse_saida_gerar(processo.stdout)
+            texto = parse.get("texto", "")
+            saidas[rotulo] = {
+                "comando": comando,
+                "retorno": processo.returncode,
+                "tempo_parede_s": time.perf_counter() - inicio,
+                "texto": texto,
+                "texto_sha256": hashlib.sha256(texto.encode("utf-8")).hexdigest(),
+                "stdout": processo.stdout,
+                "stderr": processo.stderr,
+            }
+        return {
+            "modo": modo,
+            "prompt_id": prompt["id"],
+            "prompt": prompt["prompt"],
+            "base_igual_branch_padrao": saidas["base"]["texto_sha256"] == saidas["branch_padrao"]["texto_sha256"],
+            "branch_padrao_igual_explicito": saidas["branch_padrao"]["texto_sha256"] == saidas["branch_explicito"]["texto_sha256"],
+            "saidas": saidas,
+        }
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.trabalhadores) as executor:
+        registros = list(executor.map(executar, tarefas))
+    for registro in registros:
+        print(f"equivalencia {registro['modo']} {registro['prompt_id']}", flush=True)
     resumo = {}
     for modo, _args_modo in modos:
         itens = [item for item in registros if item["modo"] == modo]
@@ -834,6 +849,7 @@ def comando_equivalencia(args: argparse.Namespace) -> int:
             "falhas": sum(1 for item in itens for saida in item["saidas"].values() if saida["retorno"] != 0 or not saida["texto"]),
         }
     saida = {
+        "trabalhadores": args.trabalhadores,
         "ambiente_amadeus_removido": removidas,
         "resumo": resumo,
         "registros": registros,
@@ -872,6 +888,7 @@ def main() -> int:
     p.add_argument("--saida-jsonl", type=Path, required=True)
     p.add_argument("--resumo-json", type=Path, required=True)
     p.add_argument("--retomar", action="store_true")
+    p.add_argument("--trabalhadores", type=int, default=1)
     p.set_defaults(func=comando_gerar)
 
     p = sub.add_parser("equivalencia")
@@ -880,9 +897,12 @@ def main() -> int:
     p.add_argument("--modelo", type=Path, required=True)
     p.add_argument("--shards", type=Path, required=True)
     p.add_argument("--saida-json", type=Path, required=True)
+    p.add_argument("--trabalhadores", type=int, default=1)
     p.set_defaults(func=comando_equivalencia)
 
     args = parser.parse_args()
+    if getattr(args, "trabalhadores", 1) < 1:
+        parser.error("--trabalhadores deve ser positivo")
     try:
         return int(args.func(args))
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as erro:
