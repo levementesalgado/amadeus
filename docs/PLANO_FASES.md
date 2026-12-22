@@ -1,5 +1,14 @@
 # Plano de fases — AMADEUS (2026-11-07)
 
+> **Selo de estado (2026-12-22, C14):** documento histórico da pauta de
+> 2026-11-07, com status atualizado em 2026-12-17. As fases e perguntas
+> abaixo não são, por si só, pendência viva. Estado atual em
+> `README.md`, `docs/ARQUITETURA.md`, `docs/DESCOBERTAS.md` e
+> `docs/REPRODUTIBILIDADE.md`. Itens que seguem abertos a partir daqui:
+> pares mínimos gramaticais (S4), decisão histórica do filtro DF (S10)
+> e qualidade fora do tema (S5). Resultados negativos citados continuam
+> fechados sem hipótese nova.
+
 > **Registro obrigatório.** Este arquivo é a pauta persistente do trabalho.
 > Foi escrito por ordem explícita do usuário ("anota independente do que
 > acontecer") para que o plano não se perca se a sessão for interrompida.

@@ -24,6 +24,10 @@ Dois artefatos representam o estado atual:
 | `training/wikipedia_v11.gguf` + `training/spills/v11` (58 shards) | 1,2 GB + 662 MB | `AMADEUS_DIM_MASK=0x13` | chave reproduzível na inferência |
 | `training/wikipedia_v12.gguf` + `training/spills/v12` (56 shards) | 1,2 GB + 642 MB | `AMADEUS_DIM_MASK=0x11` | experimento sem `MORPH`; sem ganho na geração |
 
+A tabela acima descreve os artefatos originais medidos. Os v11 e v12
+regenerados em 2026-12-22 têm outros tamanhos e contagens de shards,
+registrados com hashes em `docs/MANIFESTO_ARTEFATOS_REGENERADOS.json`.
+
 ## 2. Camadas
 
 ```mermaid

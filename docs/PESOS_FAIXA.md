@@ -1,5 +1,13 @@
 # Pesos por faixa de contagem (2026-11-07)
 
+> **Selo de estado (2026-12-22, C14):** medição histórica de 2026-11-07
+> no clone da Fase 0. A forma operacional posterior está em
+> `docs/BANDAS_PRODUCAO.md`, com lambdas por faixa estimados em held-out
+> e persistidos no GGUF, e o resumo de descobertas e negativos está em
+> `docs/DESCOBERTAS.md`. Ajuste novo de escalares só volta como
+> experimento com hipótese e critério próprios (I6), não como pendência
+> aberta deste documento.
+
 Escopo: item *"pesos por faixa de contagem"* (`FASE1_RESULTADOS.md` §7,
 `PLANO_FASES.md` Fase 2 item 3). Antes deste passo só existia a
 **medição** estratificada por faixa; agora existe o **modelo**: um vetor

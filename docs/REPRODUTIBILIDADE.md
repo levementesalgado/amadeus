@@ -6,12 +6,16 @@ cada número continua pertencendo ao documento e ao comando que o produziram.
 
 ## Estado auditado
 
-- Base auditada: `ac06fb7` (`main`, GUI de catálogo/chat e ajustes no gerador).
-- Correção de compilação nesta rodada: empréstimo disjunto em
+- Base deste manifesto: `bbdc1d99783447f53d804eb7c8312fd922ee3c90`
+  (`main` após o PR 2 de otimização fase 1). A auditoria anterior partiu
+  de `ac06fb7` e corrigiu a compilação com empréstimo disjunto em
   `HyperCube::lookup_ctx_impl`, sem mudança de semântica.
-- Contagem em 2026-12-21: 15 arquivos em `tests/`, 81 testes de integração
-  anotados e 32 testes anotados em `src/`. Execução local em release:
-  113 aprovados, 0 falhos e 0 ignorados.
+- Contagem em 2026-12-22: 15 arquivos em `tests/`, 81 testes anotados em
+  `tests/` e 53 testes anotados em `src/`, total 134. Método: linhas com
+  `#[test]` no início, com indentação opcional, em arquivos `.rs` de cada
+  árvore; 0 `#[ignore]`. A contagem anterior, 113 em 2026-12-21, era 81
+  mais 32 e ficou defasada com os testes do PR 2. Contagem anotada não é
+  execução: o resultado de suíte do PR 2 foi 134 testes em release.
 - Hashes SHA-256 conferidos nesta rodada:
   - `Cargo.lock`: `760ee026982777fc5c4ba7361e363fe51afc0509a9673e27d58d5493df47bdef`
   - `data/morfessor_roots.txt`: `52ac2e31923363362cb45f1ffd2e9ea498c3a528651e739807f2d8179df271bd`
@@ -32,25 +36,61 @@ de uma vez criaria um diff mecânico grande sem evidência científica: a
 auditoria encontrou 869 blocos de diff de formatação. A dívida fica explícita
 em vez de escondida.
 
-## Artefatos externos esperados
+## Artefatos regenerados e manifesto verificável
 
-Os modelos e shards grandes ficam fora do Git. Para reproduzir os números de
-geração é preciso registrar, para cada experimento, caminho, tamanho e
-SHA-256 de cada artefato efetivamente usado. Nesta auditoria os artefatos não
-estavam no clone, portanto os hashes abaixo estão **não disponíveis**, não
-estimados:
+Os modelos, shards e corpus grandes ficam fora do Git. Os artefatos v11 e
+v12 regenerados em 2026-12-22, equivalentes novos sem garantia de bytes
+idênticos aos apagados, têm manifesto versionado em
+`docs/MANIFESTO_ARTEFATOS_REGENERADOS.json`, com listas auxiliares em
+`docs/manifesto-artefatos/`: hashes de cada shard e nomes do split.
+O manifesto registra caminho lógico, tamanho, SHA-256, receita parcial,
+flags e ambiente comprovados ou desconhecidos, seeds, corpus, split e
+limites. Resumo:
 
-| Artefato esperado | Papel | SHA-256 |
-|---|---|---|
-| `training/wikipedia_v11.gguf` | modelo medido pós-v11 | não disponível nesta auditoria |
-| `training/spills/v11/` | shards canônicos e `sentence_` do v11 | não disponível nesta auditoria |
-| `training/wikipedia_v12.gguf` | artefato experimental sem MORPH na chave | não disponível nesta auditoria |
-| `training/spills/v12/` | shards do v12 | não disponível nesta auditoria |
-| corpus de treino e split held-out | origem das métricas de PPL e bigramas | não disponível nesta auditoria |
+| Artefato | Tamanho | SHA-256 |
+|---|---:|---|
+| `training/wikipedia_v11.gguf` | 1248102575 | `ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50` |
+| `training/wikipedia_v11.bin` | 7409284 | `d8618a9306762dd971b27e6f6f53584fc508b0330802976090e43bd8c96d00ad` |
+| `training/spills/v11/` | 732859010 em 127 arquivos | diretório `2c4b8f5eac167115a93d0ead37022cba3f13677deb6f9731b2732bdbc16d7640` |
+| `training/wikipedia_v12.gguf` | 1250328039 | `a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514` |
+| `training/wikipedia_v12.bin` | 7409363 | `86c81880a23f368b1adcee0862c3036c1f1c742510206090463397e9a206a395` |
+| `training/spills/v12/` | 716713578 em 124 arquivos | diretório `aeabc90da22f8e339b43317e1fd6d41a3a754628dff424ffbfc01f7ad53718bc` |
+| `training/corpus-manifest.json` | 1745367 | `2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0` |
 
-Antes de publicar uma comparação nova, preencher uma cópia desta tabela com os
-hashes reais e anexar a saída bruta do comando. Sem isso, o resultado é
-reprodutível apenas na máquina que guarda os artefatos.
+Hash de diretório, versão 1: SHA-256 das linhas
+`nome_relativo<TAB>tamanho_bytes<TAB>sha256_hex<LF>` de cada arquivo
+regular, ordenadas pelo nome relativo. Corpus: 6000 documentos de
+mistura, 3000 do dump ptwiki 20261101 com seed 42 e 3000 do Corpus
+Carolina wik na revisão registrada no manifesto, mais 21 documentos de
+narrativa no corpus-manifest. Split interno do treino: 5154 artigos
+wiki de treino, 570 held-out, 276 excluídos pelo filtro e 20 narrativas
+de treino, com nomes em `docs/manifesto-artefatos/split-mistura-v7.txt`.
+
+Conferir uma cópia local, somente leitura:
+
+```bash
+python3 tools/verifica_manifesto.py \
+  --manifesto docs/MANIFESTO_ARTEFATOS_REGENERADOS.json \
+  --raiz RAIZ_QUE_CONTEM_TRAINING
+python3 tools/verifica_manifesto_teste.py
+```
+
+O primeiro comando confere GGUF, bin, shards arquivo a arquivo,
+corpus-manifest, cada documento do corpus no layout local esperado e as
+seções do split. O segundo é o teste sintético do verificador, incluindo
+adulteração que precisa falhar.
+
+Limites que o manifesto não esconde: o commit exato que gerou os
+artefatos é desconhecido, houve patch local somente de streaming no
+save, e retreino não promete os mesmos bytes, porque o RNG da gramática
+e do self-play não tem seed fixa no código base e a ordem de `HashMap`
+pode mudar bytes de save. O `.bin` sozinho não representa artefato
+completo com spill ou fatorado. Contagens históricas de shards em
+documentos antigos não descrevem os artefatos regenerados.
+
+Antes de publicar uma comparação nova, registrar quais artefatos do
+manifesto foram usados e anexar a saída bruta do comando. Artefato fora
+do manifesto exige entrada nova com hash, não reaproveitamento do nome.
 
 ## Comandos e seeds de referência
 
@@ -89,7 +129,9 @@ diferentes sem declarar a diferença.
 2. Protocolo maior do SNN+fatorado, com held-out e velocidade.
 3. Bigramas e coerência local em held-out por artigo, além de pares mínimos.
 4. Qualidade fora do tema e rota híbrida instruct ou corpus de diálogo.
-5. Publicação ou arquivamento verificável dos artefatos grandes e do split.
+5. Arquivamento de longo prazo dos artefatos grandes e do corpus. O
+   manifesto verificável dos regenerados existe; falta local durável de
+   onde um terceiro baixe os bytes conferidos.
 6. Dívidas menores já documentadas: regência exata, agente da passiva com
    grafia, mesóclise completa, raízes opacas, spill antes do pico de RAM,
    UniMorph e custo do filtro DF em corpus maior.

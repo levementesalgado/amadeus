@@ -1,5 +1,12 @@
 # Síntese — AMADEUS por módulos e aplicações reais (2026-11-07)
 
+> **Selo de estado (2026-12-22, C14):** síntese histórica de
+> 2026-11-07 sobre módulos e aplicações possíveis. O mapa atual do
+> código e do caminho medido está em `README.md` e
+> `docs/ARQUITETURA.md`. Aplicações e extensões listadas abaixo sem
+> chamador no caminho validado são especulativas (I7), não TODO aberto,
+> e só voltam com pergunta, métrica e critério próprios.
+
 > Uma leitura inteira do repositório (`src/`, `tests/`, `src/bin/`,
 > `docs/`) com o objetivo de juntar os módulos em **aplicações reais
 > totais**: o que o modelo faz hoje, de ponta a ponta, e o que cada
