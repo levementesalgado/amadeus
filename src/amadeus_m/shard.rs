@@ -420,6 +420,20 @@ impl ShardStore {
         None
     }
 
+    /// Todas as fontes shard com a chave, em ordem lexicográfica.
+    /// Diagnóstico e opt-in da Ordem 2: copia candidatos para o chamador
+    /// poder somar sem manter borrow de vários shards. A consulta histórica
+    /// continua sendo `get_key`, primeiro acerto.
+    pub fn fontes_chave(&mut self, key: CtxKey) -> Vec<(usize, Vec<Candidate>, f32)> {
+        let mut fontes = Vec::new();
+        for (indice, shard) in self.shards.iter_mut().enumerate() {
+            if let Some(found) = shard.lookup(key) {
+                fontes.push((indice, found.items.to_vec(), found.sum));
+            }
+        }
+        fontes
+    }
+
     /// Total de contextos indexados (sem mmap). Só para métricas.
     pub fn total_contexts(&self) -> usize {
         self.shards.iter().map(|s| s.n_ctx).sum()
