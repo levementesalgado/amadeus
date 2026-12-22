@@ -435,23 +435,33 @@ impl HyperCube {
 
         self.scratch = scratch;
 
-        if let Some(store) = self.shards.as_mut() {
+        // Desestruturação explícita para provar ao borrow checker que os
+        // contadores são campos disjuntos da visão emprestada dos shards.
+        let Self {
+            shards,
+            table,
+            hits,
+            hits_ordem,
+            ..
+        } = self;
+        if let Some(store) = shards.as_mut() {
             if let Some(found) = store.get_key(k) {
-                // Campos disjuntos: não dá para chamar `self.registrar_hit`
-                // enquanto `found` empresta `self.shards`.
                 if contar {
-                    self.hits += 1;
-                    if n < self.hits_ordem.len() {
-                        self.hits_ordem[n] += 1;
+                    *hits += 1;
+                    if n < hits_ordem.len() {
+                        hits_ordem[n] += 1;
                     }
                 }
                 return Some(found);
             }
         }
-        if self.table.get(k).is_some() && contar {
-            self.registrar_hit(n);
+        if table.get(k).is_some() && contar {
+            *hits += 1;
+            if n < hits_ordem.len() {
+                hits_ordem[n] += 1;
+            }
         }
-        self.table.get(k)
+        table.get(k)
     }
 
     fn registrar_hit(&mut self, ordem: usize) {

@@ -184,10 +184,9 @@ fn main() {
     println!("Total: {} modelos", models.len());
     println!();
     println!("Para usar com o Amadeus:");
-    for m in &models {
+    if let Some(m) = models.first() {
         let blob_path = blobs_dir.join(m.gguf_blob.replace(':', "-"));
         println!("  cargo run --release -- {}", blob_path.display());
-        break; // só o primeiro
     }
     if models.len() > 1 {
         println!("  (... e mais {} modelos)", models.len() - 1);

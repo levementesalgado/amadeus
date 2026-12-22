@@ -10,7 +10,7 @@ e a geração SNN condicionada ao contexto (`docs/EXPERIMENTO_SNN_CTX.md`).
 ## Arquivos
 
 - `memory_you_need_more_this.tex`: texto principal em português.
-- `refs.bib`: referências.
+- Referências inline nos arquivos `.tex` (não há `refs.bib` no estado auditado em 2026-12-21).
 - `memory_you_need_more_this.pdf`: saída compilada.
 
 ## Compilar
