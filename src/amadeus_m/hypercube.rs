@@ -38,8 +38,20 @@ pub const HAMMING_THRESHOLD: f32 = 0.75;
 /// Contagem mínima de candidato para entrar na distribuição (Fase 1).
 /// Candidatos com `cnt < MIN_CAND_COUNT` são podados: hapax de contexto
 /// único polui a amostragem. Ajustável por `AMADEUS_MIN_CAND`.
+pub const MIN_CAND_PADRAO: f32 = 2.0;
+pub const MIN_SUPPORT_PADRAO: f32 = 500.0;
+pub const UNIGRAM_WEIGHT_PADRAO: f32 = 0.10;
+
+fn parametro_ambiente(nome: &str, padrao: f32, minimo: f32, minimo_exclusivo: bool) -> f32 {
+    std::env::var(nome)
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| v.is_finite() && if minimo_exclusivo { *v > minimo } else { *v >= minimo })
+        .unwrap_or(padrao)
+}
+
 pub fn min_cand_count() -> f32 {
-    std::env::var("AMADEUS_MIN_CAND").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0)
+    parametro_ambiente("AMADEUS_MIN_CAND", MIN_CAND_PADRAO, 0.0, false)
 }
 
 /// Suporte mínimo para uma ordem entrar com peso cheio (backoff).
@@ -50,7 +62,43 @@ pub fn min_cand_count() -> f32 {
 /// Default 500: melhor retorno na métrica de produção (por faixa);
 /// base/fatorado ficam no ruído entre 100 e 500.
 pub fn min_support() -> f32 {
-    std::env::var("AMADEUS_MIN_SUPPORT").ok().and_then(|v| v.parse().ok()).unwrap_or(500.0)
+    parametro_ambiente("AMADEUS_MIN_SUPPORT", MIN_SUPPORT_PADRAO, 0.0, true)
+}
+
+pub fn unigram_weight_ambiente() -> f32 {
+    parametro_ambiente("AMADEUS_UNIGRAM_WEIGHT", UNIGRAM_WEIGHT_PADRAO, 0.0, false)
+}
+
+/// Parâmetros opt-in da Ordem 1 para a contabilidade de massa do CUBO.
+/// `None` preserva o valor efetivo atual de cada cubo, incluindo ambiente
+/// válido lido na construção. Valor informado precisa ser finito, com peso
+/// de unigrama e poda não negativos e support positivo.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ParametrosMassa {
+    pub unigram_weight: Option<f32>,
+    pub min_support: Option<f32>,
+    pub min_cand_count: Option<f32>,
+}
+
+impl ParametrosMassa {
+    pub fn validar(&self) -> Result<(), String> {
+        if let Some(v) = self.unigram_weight {
+            if !v.is_finite() || v < 0.0 {
+                return Err(format!("peso de unigrama inválido: {v}"));
+            }
+        }
+        if let Some(v) = self.min_support {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("support mínimo inválido: {v}"));
+            }
+        }
+        if let Some(v) = self.min_cand_count {
+            if !v.is_finite() || v < 0.0 {
+                return Err(format!("poda mínima inválida: {v}"));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn pack8d(t: &Token7, clause_depth: u8) -> u128 {
@@ -127,6 +175,12 @@ pub struct HyperCube {
     // pesos de interpolação fixos
     pub lambda: Vec<f32>,
     pub unigram_weight: f32,
+    /// Support mínimo efetivo deste cubo. Padrão histórico 500, salvo
+    /// ambiente válido na construção ou parâmetro opt-in explícito.
+    pub min_support: f32,
+    /// Contagem mínima efetiva de candidato. Padrão histórico 2, salvo
+    /// ambiente válido na construção ou parâmetro opt-in explícito.
+    pub min_cand_count: f32,
     /// Descontos KN modificados (Chen & Goodman 1998): `[D1, D2, D3+]`
     /// para contagens 1, 2, ≥3, estimados dos histogramas do próprio cubo
     /// (`compute_kn_discounts`). Quando `Some`, substitui o desconto único
@@ -200,6 +254,43 @@ pub struct DiagnosticoMassa {
     pub prob_candidato: Option<f64>,
 }
 
+/// Cache de uma ordem para a varredura da Ordem 1.
+///
+/// Guarda somente agregados suficientes para recalcular, sem nova
+/// consulta ao cubo, a probabilidade do token ouro e as massas da
+/// distribuição clause sem GRAPH para poda 0, 1 ou 2. As somas por
+/// faixa usam a faixa de frequência do candidato, porque o lambda da
+/// distribuição de geração depende do candidato. `mantido_poda_1` e
+/// `mantido_poda_2` somam contagens de candidatos com contagem maior ou
+/// igual ao limiar indicado. `total_por_faixa` corresponde a poda 0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OrdemMassaCache {
+    pub oportunidade: bool,
+    pub hit: bool,
+    pub soma_contexto: f64,
+    pub contagem_ouro: f64,
+    pub candidatos: usize,
+    pub total_por_faixa: [f64; 3],
+    pub mantido_poda_1: [f64; 3],
+    pub mantido_poda_2: [f64; 3],
+}
+
+/// Cache de um token ouro para a varredura da Ordem 1.
+///
+/// `lambdas_por_ordem_e_faixa[n][faixa]` é o lambda efetivo da ordem
+/// `n + 1` para candidato da faixa indicada. O cache não inclui GRAPH,
+/// temperatura, KN nem continuação KN. Ele descreve a distribuição
+/// clause crua sem modulação, que é o estimando primário pré-registrado.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TokenMassaCache {
+    pub faixa_ouro: usize,
+    pub unigrama_ouro: f64,
+    pub total_lex: f64,
+    pub soma_unigrama: f64,
+    pub lambdas_por_ordem_e_faixa: Vec<[f64; 3]>,
+    pub ordens: Vec<OrdemMassaCache>,
+}
+
 impl HyperCube {
     pub fn new(order: usize) -> Self {
         let lambda: Vec<f32> = (0..order).map(|i| 0.5_f32.powi(i as i32 + 1)).collect();
@@ -211,8 +302,7 @@ impl HyperCube {
         // no meio da frase. 0.10 é defensável como piso; menor é melhor
         // se o modelo tem ordem-2 com suporte. Ajustável por
         // AMADEUS_UNIGRAM_WEIGHT para medir sem recompilar.
-        let unigram_weight: f32 = std::env::var("AMADEUS_UNIGRAM_WEIGHT")
-            .ok().and_then(|v| v.parse().ok()).unwrap_or(0.10);
+        let unigram_weight = unigram_weight_ambiente();
         Self {
             order,
             table: CtxTable::new(),
@@ -220,6 +310,8 @@ impl HyperCube {
             total_lex: 0.0,
             lambda,
             unigram_weight,
+            min_support: min_support(),
+            min_cand_count: min_cand_count(),
             kn_discounts: None,
             cont: HashMap::new(),
             cont_total: 0.0,
@@ -248,6 +340,119 @@ impl HyperCube {
     pub fn with_dim_mask(mut self, mask: u32) -> Self {
         self.dim_mask = mask;
         self
+    }
+
+    /// Aplica parâmetros opt-in de massa somente neste cubo. Campos `None`
+    /// não alteram o valor efetivo atual. Não consome RNG nem toca tabelas.
+    pub fn aplicar_parametros_massa(&mut self, parametros: ParametrosMassa) -> Result<(), String> {
+        parametros.validar()?;
+        if let Some(v) = parametros.unigram_weight { self.unigram_weight = v; }
+        if let Some(v) = parametros.min_support { self.min_support = v; }
+        if let Some(v) = parametros.min_cand_count { self.min_cand_count = v; }
+        Ok(())
+    }
+
+    pub fn parametros_massa_efetivos(&self) -> ParametrosMassa {
+        ParametrosMassa {
+            unigram_weight: Some(self.unigram_weight),
+            min_support: Some(self.min_support),
+            min_cand_count: Some(self.min_cand_count),
+        }
+    }
+
+    fn lambda_faixa(&self, n: usize, faixa: usize) -> f32 {
+        if let Some(bands) = &self.lambdas_by_band {
+            if let Some(v) = bands[faixa.min(2)].get(n).copied() {
+                return v;
+            }
+        }
+        self.lambda.get(n).copied().unwrap_or(0.0)
+    }
+
+    /// Fotografa os agregados de contexto de um token ouro.
+    ///
+    /// A consulta usa a chave exata de cada ordem, do contexto mais
+    /// curto ao mais longo, e não altera tabelas nem parâmetros. Os
+    /// contadores de lookup podem avançar, como nas demais consultas de
+    /// diagnóstico. Nenhum RNG é consumido.
+    pub fn cache_massa_token(
+        &mut self,
+        history: &[Token7],
+        clause_depths: &[u8],
+        target: u32,
+        soma_unigrama: f64,
+    ) -> TokenMassaCache {
+        let mask = self.dim_mask;
+        let unigrama_ouro = self.unigram.get(&target).copied().unwrap_or(0.0) as f64;
+        let faixa_ouro = Self::band_of(unigrama_ouro as f32);
+        let lambdas_por_ordem_e_faixa = (0..self.order)
+            .map(|n| {
+                [
+                    self.lambda_faixa(n, 0) as f64,
+                    self.lambda_faixa(n, 1) as f64,
+                    self.lambda_faixa(n, 2) as f64,
+                ]
+            })
+            .collect();
+        let mut ordens = Vec::with_capacity(self.order);
+        for n in 1..=self.order {
+            let mut ordem = OrdemMassaCache {
+                oportunidade: history.len() >= n,
+                ..Default::default()
+            };
+            if ordem.oportunidade {
+                let ctx: Vec<u128> = (history.len() - n..history.len())
+                    .map(|j| {
+                        pack8d_masked(
+                            &history[j],
+                            clause_depths.get(j).copied().unwrap_or(0),
+                            mask,
+                        )
+                    })
+                    .collect();
+                let snapshot: Option<(f32, Vec<(u32, f32)>)> =
+                    self.lookup_ctx(&ctx).and_then(|view| {
+                        if view.sum > 0.0 {
+                            Some((
+                                view.sum,
+                                view.items.iter().map(|c| (c.lex, c.count())).collect(),
+                            ))
+                        } else {
+                            None
+                        }
+                    });
+                if let Some((sum, items)) = snapshot {
+                    ordem.hit = true;
+                    ordem.soma_contexto = sum as f64;
+                    ordem.candidatos = items.len();
+                    for (lex, count) in items {
+                        let count = count as f64;
+                        let faixa = Self::band_of(
+                            self.unigram.get(&lex).copied().unwrap_or(0.0),
+                        );
+                        ordem.total_por_faixa[faixa] += count;
+                        if count >= 1.0 {
+                            ordem.mantido_poda_1[faixa] += count;
+                        }
+                        if count >= 2.0 {
+                            ordem.mantido_poda_2[faixa] += count;
+                        }
+                        if lex == target {
+                            ordem.contagem_ouro = count;
+                        }
+                    }
+                }
+            }
+            ordens.push(ordem);
+        }
+        TokenMassaCache {
+            faixa_ouro,
+            unigrama_ouro,
+            total_lex: self.total_lex as f64,
+            soma_unigrama,
+            lambdas_por_ordem_e_faixa,
+            ordens,
+        }
     }
 
     /// Conta continuação (KN): cada contexto distinto contribui 1
@@ -819,8 +1024,8 @@ impl HyperCube {
     /// em vez de O(vocabulário) por token.
     pub fn prob_lex_fast_with_sum(&mut self, history: &[Token7], clause_depths: &[u8], target: u32, sum_unigram: f32) -> f64 {
         let mask = self.dim_mask;
-        let min_cand = min_cand_count();
-        let min_sup = min_support();
+        let min_cand = self.min_cand_count;
+        let min_sup = self.min_support;
         let kn_mod = std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1");
         let kn_disc = self.kn_discount;
         let kn_discs = self.kn_discounts; // cópia antes do borrow mutável
@@ -924,8 +1129,8 @@ impl HyperCube {
         let mut massa_graph = 0.0f64;
         let mut massa_podada = 0.0f64;
         let mask = self.dim_mask;
-        let min_cand = min_cand_count();
-        let min_sup = min_support();
+        let min_cand = self.min_cand_count;
+        let min_sup = self.min_support;
         let kn_mod = std::env::var("AMADEUS_KN_MOD").is_ok_and(|v| v == "1");
         let kn_disc = self.kn_discount;
         let kn_discs = self.kn_discounts; // cópia antes do loop
@@ -1424,6 +1629,97 @@ mod tests_otimizacao {
             let other = lex_dist[&lex];
             assert!((value - other).abs() <= f32::EPSILON.max(value.abs() * 1e-6));
         }
+    }
+
+    #[test]
+    fn parametros_massa_padrao_e_validacao() {
+        let mut cube = HyperCube::new(4);
+        let antes = cube.parametros_massa_efetivos();
+        cube.aplicar_parametros_massa(ParametrosMassa::default()).unwrap();
+        assert_eq!(cube.parametros_massa_efetivos(), antes);
+        assert!(cube.aplicar_parametros_massa(ParametrosMassa {
+            unigram_weight: Some(-0.1), ..Default::default()
+        }).is_err());
+        assert!(cube.aplicar_parametros_massa(ParametrosMassa {
+            min_support: Some(0.0), ..Default::default()
+        }).is_err());
+        assert!(cube.aplicar_parametros_massa(ParametrosMassa {
+            min_cand_count: Some(f32::NAN), ..Default::default()
+        }).is_err());
+        cube.aplicar_parametros_massa(ParametrosMassa {
+            unigram_weight: Some(0.0),
+            min_support: Some(3.0),
+            min_cand_count: Some(1.0),
+        }).unwrap();
+        assert_eq!(cube.unigram_weight, 0.0);
+        assert_eq!(cube.min_support, 3.0);
+        assert_eq!(cube.min_cand_count, 1.0);
+    }
+
+    #[test]
+    fn parametros_massa_mudam_diagnostico_sem_mudar_padrao() {
+        let toks: Vec<Token7> = (0..80).map(|i| Token7::new((i % 7 + 1) as u32, 0)).collect();
+        let depths = vec![0u8; toks.len()];
+        let mut cube = HyperCube::new(4);
+        cube.train(&toks, &depths);
+        let padrao = cube.diagnostico_massa(&toks[..40], &depths[..40], None, 0.0, Some(3));
+        cube.aplicar_parametros_massa(ParametrosMassa {
+            unigram_weight: Some(0.0), ..Default::default()
+        }).unwrap();
+        let sem_unigrama = cube.diagnostico_massa(&toks[..40], &depths[..40], None, 0.0, Some(3));
+        assert!(padrao.fracao_unigrama > 0.0);
+        assert_eq!(sem_unigrama.fracao_unigrama, 0.0);
+    }
+
+    #[test]
+    fn cache_massa_reconstroi_probabilidade_e_massa_sem_graph() {
+        let toks: Vec<Token7> = (0..120)
+            .map(|i| Token7::new((i % 11 + 1) as u32, 0))
+            .collect();
+        let depths = vec![0u8; toks.len()];
+        let mut cube = HyperCube::new(4);
+        cube.train(&toks, &depths);
+        cube.aplicar_parametros_massa(ParametrosMassa {
+            unigram_weight: Some(0.10),
+            min_support: Some(500.0),
+            min_cand_count: Some(2.0),
+        }).unwrap();
+        let history = &toks[..60];
+        let target = toks[60].lex;
+        let soma_unigrama = cube.unigram_sum() as f64;
+        let cache = cube.cache_massa_token(history, &depths[..60], target, soma_unigrama);
+
+        let mut numerador = 0.10 * cache.unigrama_ouro / cache.total_lex;
+        let mut denominador = 0.10 * cache.soma_unigrama / cache.total_lex;
+        let mut massa_ordem = vec![0.0; cache.ordens.len()];
+        for (n, ordem) in cache.ordens.iter().enumerate() {
+            if !ordem.hit || ordem.soma_contexto <= 0.0 {
+                continue;
+            }
+            let suporte = (ordem.soma_contexto / 500.0).min(1.0);
+            for faixa in 0..3 {
+                let massa = cache.lambdas_por_ordem_e_faixa[n][faixa]
+                    * suporte
+                    * ordem.mantido_poda_2[faixa]
+                    / ordem.soma_contexto;
+                massa_ordem[n] += massa;
+                denominador += massa;
+            }
+            if ordem.contagem_ouro >= 2.0 {
+                numerador += cache.lambdas_por_ordem_e_faixa[n][cache.faixa_ouro]
+                    * suporte
+                    * ordem.contagem_ouro
+                    / ordem.soma_contexto;
+            }
+        }
+        let diag = cube.diagnostico_massa(history, &depths[..60], None, 0.0, Some(target));
+        let prob_cache = numerador / denominador;
+        assert!((prob_cache - diag.prob_candidato.unwrap()).abs() < 1e-6);
+        for (n, massa) in massa_ordem.iter().enumerate() {
+            assert!((massa / denominador - diag.fracoes_ordem[n]).abs() < 1e-6);
+        }
+        assert!(cache.ordens.iter().all(|o| o.oportunidade));
+        assert!(cache.ordens[0].hit);
     }
 
     #[test]
