@@ -82,20 +82,20 @@ pub struct ParametrosMassa {
 
 impl ParametrosMassa {
     pub fn validar(&self) -> Result<(), String> {
-        if let Some(v) = self.unigram_weight {
-            if !v.is_finite() || v < 0.0 {
-                return Err(format!("peso de unigrama inválido: {v}"));
-            }
+        if let Some(v) = self.unigram_weight
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(format!("peso de unigrama inválido: {v}"));
         }
-        if let Some(v) = self.min_support {
-            if !v.is_finite() || v <= 0.0 {
-                return Err(format!("support mínimo inválido: {v}"));
-            }
+        if let Some(v) = self.min_support
+            && (!v.is_finite() || v <= 0.0)
+        {
+            return Err(format!("support mínimo inválido: {v}"));
         }
-        if let Some(v) = self.min_cand_count {
-            if !v.is_finite() || v < 0.0 {
-                return Err(format!("poda mínima inválida: {v}"));
-            }
+        if let Some(v) = self.min_cand_count
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(format!("poda mínima inválida: {v}"));
         }
         Ok(())
     }
@@ -361,10 +361,10 @@ impl HyperCube {
     }
 
     fn lambda_faixa(&self, n: usize, faixa: usize) -> f32 {
-        if let Some(bands) = &self.lambdas_by_band {
-            if let Some(v) = bands[faixa.min(2)].get(n).copied() {
-                return v;
-            }
+        if let Some(bands) = &self.lambdas_by_band
+            && let Some(v) = bands[faixa.min(2)].get(n).copied()
+        {
+            return v;
         }
         self.lambda.get(n).copied().unwrap_or(0.0)
     }

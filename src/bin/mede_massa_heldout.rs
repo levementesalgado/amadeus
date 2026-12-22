@@ -102,11 +102,10 @@ fn tokenizar(texto: &str) -> Vec<String> {
     let mut atual = String::new();
     let mut chars = texto.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch.is_alphanumeric() {
-            atual.push(ch);
-        } else if ch == '-'
-            && !atual.is_empty()
-            && chars.peek().is_some_and(|c| c.is_alphanumeric())
+        if ch.is_alphanumeric()
+            || (ch == '-'
+                && !atual.is_empty()
+                && chars.peek().is_some_and(|c| c.is_alphanumeric()))
         {
             atual.push(ch);
         } else {
@@ -231,13 +230,13 @@ fn main() {
         cache_vazio.lambdas_por_ordem_e_faixa
     };
 
-    if let Some(parent) = cfg.saida.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).unwrap_or_else(|e| {
-                eprintln!("erro ao criar diretório de saída: {e}");
-                std::process::exit(1);
-            });
-        }
+    if let Some(parent) = cfg.saida.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).unwrap_or_else(|e| {
+            eprintln!("erro ao criar diretório de saída: {e}");
+            std::process::exit(1);
+        });
     }
     let arquivo = File::create(&cfg.saida).unwrap_or_else(|e| {
         eprintln!("erro ao criar saída: {e}");
@@ -290,7 +289,7 @@ fn main() {
         let mut alvos_lex_zero = 0usize;
         let mut restantes = cfg.max_tokens_artigo;
 
-        for frase in texto.split(|c| c == '.' || c == '!' || c == '?') {
+        for frase in texto.split(['.', '!', '?']) {
             if restantes == 0 {
                 break;
             }
