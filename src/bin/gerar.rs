@@ -36,12 +36,14 @@
 //! - `--hier-shards` religa shards sentence, paragraph e text
 //! - `--temp-cubo`, `--temp-t2`, `--temp-t3`, `--temp-coesao`
 //! - `--explore-cubo`, `--explore-t2`, `--explore-t3`, `--explore-snn`
+//! - `--peso-unigrama`, `--support-minimo`, `--poda-minima` Ordem 1 opt-in
 
 use amadeus::amadeus_m::compiler::guess_class;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
 use amadeus::amadeus_m::syntax::assign_dependencies;
 use amadeus::amadeus_m::token7::{Token7, morph_from_class, SUB_MORPH_CONT};
+use amadeus::amadeus_m::hypercube::ParametrosMassa;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -87,6 +89,7 @@ struct Cfg {
     explore_t2: Option<f32>,
     explore_t3: Option<f32>,
     explore_snn: Option<f32>,
+    parametros_massa: ParametrosMassa,
     prompt: String,
 }
 
@@ -117,6 +120,7 @@ fn uso() -> ! {
          \x20      --reset-geracao  --hier-shards\n\
          \x20      --temp-cubo T  --temp-t2 T  --temp-t3 T  --temp-coesao T\n\
          \x20      --explore-cubo E  --explore-t2 E  --explore-t3 E  --explore-snn E\n\
+         \x20      --peso-unigrama W  --support-minimo S  --poda-minima C\n\
          \n\
          --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
          \x20        dentro do suporte coeso. 0 = coesão pura (padrão).\n\
@@ -125,6 +129,13 @@ fn uso() -> ! {
          --restrito: só aceita transições existentes no contexto de ordem 2"
     );
     std::process::exit(2);
+}
+
+fn parse_parametro(nome: &str, texto: &str) -> f32 {
+    texto.parse::<f32>().unwrap_or_else(|_| {
+        eprintln!("valor inválido para {nome}: {texto}");
+        std::process::exit(2);
+    })
 }
 
 fn parse_args() -> Cfg {
@@ -159,6 +170,7 @@ fn parse_args() -> Cfg {
         explore_t2: None,
         explore_t3: None,
         explore_snn: None,
+        parametros_massa: ParametrosMassa::default(),
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -199,6 +211,9 @@ fn parse_args() -> Cfg {
             "--explore-t2" => cfg.explore_t2 = val("--explore-t2").parse().ok(),
             "--explore-t3" => cfg.explore_t3 = val("--explore-t3").parse().ok(),
             "--explore-snn" => cfg.explore_snn = val("--explore-snn").parse().ok(),
+            "--peso-unigrama" => cfg.parametros_massa.unigram_weight = Some(parse_parametro("--peso-unigrama", &val("--peso-unigrama"))),
+            "--support-minimo" => cfg.parametros_massa.min_support = Some(parse_parametro("--support-minimo", &val("--support-minimo"))),
+            "--poda-minima" => cfg.parametros_massa.min_cand_count = Some(parse_parametro("--poda-minima", &val("--poda-minima"))),
             "--ctx" => {
                 cfg.ctx = val("--ctx").parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0)
             }
@@ -215,6 +230,10 @@ fn parse_args() -> Cfg {
         uso();
     }
     cfg.prompt = partes.join(" ");
+    if let Err(e) = cfg.parametros_massa.validar() {
+        eprintln!("parâmetro de massa inválido: {e}");
+        std::process::exit(2);
+    }
     cfg
 }
 
@@ -647,6 +666,10 @@ fn main() {
     g.explore_t2 = cfg.explore_t2;
     g.explore_t3 = cfg.explore_t3;
     g.explore_snn = cfg.explore_snn;
+    if let Err(e) = g.aplicar_parametros_massa(cfg.parametros_massa) {
+        eprintln!("parâmetro de massa inválido: {e}");
+        std::process::exit(2);
+    }
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
 
@@ -889,6 +912,13 @@ fn main() {
             } else {
                 0.0
             }
+        );
+        let efetivos = g.hier.clause.parametros_massa_efetivos();
+        println!(
+            "▸ parâmetros massa clause: peso_unigrama={:.6} support_minimo={:.6} poda_minima={:.6}",
+            efetivos.unigram_weight.unwrap_or_default(),
+            efetivos.min_support.unwrap_or_default(),
+            efetivos.min_cand_count.unwrap_or_default()
         );
         println!(
             "▸ explore por etapa: cubo={}/{} t2={}/{} t3={}/{} snn={}/{} fatorado={}/{}",
