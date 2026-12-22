@@ -176,6 +176,14 @@ impl Shard {
             ));
         }
         let n_ctx = read_u32(&data, 8).unwrap_or(0) as usize;
+        // Cada contexto ocupa pelo menos o cabeçalho de 16 bytes. Validar
+        // antes de alocar o índice impede shard forjado de amplificar RAM.
+        if n_ctx > (data.len() - 20) / 16 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("shard com contextos demais para o tamanho: {}", path.display()),
+            ));
+        }
         let cand_bytes = if version == 3 { 6 } else { 8 };
 
         let mut index = ShardIndex::with_capacity(n_ctx);
@@ -188,7 +196,12 @@ impl Shard {
                 std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "shard truncado")
             })? as usize;
             index.insert(key, off as u32);
-            off += 16 + n_c * cand_bytes;
+            off = n_c
+                .checked_mul(cand_bytes)
+                .and_then(|bytes| off.checked_add(16 + bytes))
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "shard com tamanho inválido")
+                })?;
             if off > data.len() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,

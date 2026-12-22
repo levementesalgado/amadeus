@@ -754,12 +754,7 @@ impl HyperCube {
     /// Extrai o cálculo de `sample_lex_modulated` para `prob_lex` medir a
     /// probabilidade do token dourado sem amostrar (Fase 0).
     pub fn lex_dist(&mut self, history: &[Token7], clause_depths: &[u8], graph: Option<&HashMap<u32, u32>>, alpha: f32) -> HashMap<u32, f32> {
-        let base = self.dist_raw(history, clause_depths, graph, alpha);
-        let sum: f32 = base.values().sum();
-        if sum <= 0.0 {
-            return HashMap::new();
-        }
-        base.into_iter().map(|(k, v)| (k, v / sum)).collect()
+        Self::normalize_dist(self.dist_raw(history, clause_depths, graph, alpha))
     }
 
     /// Probabilidade do lex alvo dado o histórico (0..1), sem temperatura.
@@ -981,8 +976,9 @@ impl HyperCube {
 
     /// Normaliza uma distribuição crua no lugar.
     ///
-    /// A soma percorre os valores na mesma ordem de `lex_dist`; cada valor
-    /// é dividido pelo mesmo total em `f32`.
+    /// Cada valor é dividido pelo total em `f32`. A ordem da soma é a do
+    /// mapa recebido; contra um mapa reconstruído, o total pode diferir em
+    /// ulp, sem mudar a distribuição além desse arredondamento.
     pub(crate) fn normalize_dist(mut dist: HashMap<u32, f32>) -> HashMap<u32, f32> {
         let sum: f32 = dist.values().sum();
         if sum <= 0.0 {
@@ -1083,18 +1079,16 @@ impl HyperCube {
     }
 
     pub fn reinforce(&mut self, tokens: &[Token7], clause_depths: &[u8], delta: f32) {
-        let mask = self.dim_mask;
+        let packed = Self::pack_tokens(tokens, clause_depths, self.dim_mask);
         for i in 1..tokens.len() {
             let t = &tokens[i];
             let max_n = self.order.min(i);
             for n in 1..=max_n {
-                let ctx: Vec<u128> = (i - n..i)
-                    .map(|j| pack8d_masked(&tokens[j], clause_depths.get(j).copied().unwrap_or(0), mask))
-                    .collect();
+                let ctx = &packed[i - n..i];
                 // `reinforce` escreve. Shards são imutáveis em inferência, então
                 // no modo spill aplicamos o delta em `pending` e ele vai para o
                 // próximo flush — o shard já gravado não é reescrito.
-                let k = chave(&ctx);
+                let k = chave(ctx);
                 if self.spill_enabled {
                     self.pending.add(k, t.lex, delta);
                 } else {
@@ -1256,18 +1250,34 @@ mod tests_otimizacao {
     }
 
     #[test]
-    fn sample_from_dist_preserva_escolha_e_rng() {
-        let cube = HyperCube::new(4);
-        let dist: HashMap<u32, f32> = [(10, 1.0), (20, 3.0), (30, 6.0)]
-            .into_iter()
+    fn reuso_da_distribuicao_preserva_escolha_e_rng() {
+        let toks: Vec<Token7> = (0..80)
+            .map(|i| Token7::new((i % 7 + 1) as u32, 0))
             .collect();
-        for seed in [1u64, 7, 42, 999] {
-            let mut rng_a = fastrand::Rng::with_seed(seed);
-            let mut rng_b = fastrand::Rng::with_seed(seed);
-            let a = cube.sample_from_dist(&dist, 1.0, 0.0, &mut rng_a);
-            let b = cube.sample_from_dist(&dist, 1.0, 0.0, &mut rng_b);
-            assert_eq!(a, b);
-            assert_eq!(rng_a.u64(..), rng_b.u64(..));
+        let depths = vec![0u8; toks.len()];
+        let mut cube = HyperCube::new(4);
+        cube.train(&toks, &depths);
+        cube.top_p = 0.9;
+        for explore in [0.0, 0.5] {
+            for seed in [1u64, 7, 42, 999] {
+                let mut rng_a = fastrand::Rng::with_seed(seed);
+                let a = cube.sample_lex_modulated(
+                    &toks[..40], &depths[..40], 0.8, explore, &mut rng_a, None, 0.0,
+                );
+                let dist = cube.dist_raw(&toks[..40], &depths[..40], None, 0.0);
+                let mut rng_b = fastrand::Rng::with_seed(seed);
+                let b = cube.sample_from_dist(&dist, 0.8, explore, &mut rng_b);
+                assert_eq!(a, b, "explore={explore} seed={seed}");
+                assert_eq!(rng_a.u64(..), rng_b.u64(..));
+            }
+        }
+        let raw = cube.dist_raw(&toks[..40], &depths[..40], None, 0.0);
+        let normalized = HyperCube::normalize_dist(raw.clone());
+        let lex_dist = cube.lex_dist(&toks[..40], &depths[..40], None, 0.0);
+        assert_eq!(normalized.len(), lex_dist.len());
+        for (lex, value) in normalized {
+            let other = lex_dist[&lex];
+            assert!((value - other).abs() <= f32::EPSILON.max(value.abs() * 1e-6));
         }
     }
 }
