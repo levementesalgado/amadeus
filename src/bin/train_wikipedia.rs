@@ -420,7 +420,8 @@ fn main() {
         // Cada nível grava com prefixo próprio. Sem isso, dois stores no
         // mesmo diretório escrevem `00000.cuboshard` e o `File::create` de um
         // trunca o mmap do outro (SIGBUS). Só `clause` usa nome canônico,
-        // porque é o único carregado na inferência.
+        // porque é o único religado por padrão na inferência. Os demais
+        // níveis só religam por opt-in explícito no load.
         let _ = grammar.hier.clause.enable_spill(&dir);
         let _ = grammar.hier.sentence.enable_spill_prefixado(&dir, "sentence");
         let _ = grammar.hier.paragraph.enable_spill_prefixado(&dir, "paragraph");

@@ -1,5 +1,13 @@
 # Tratado matemático do pipeline AMADEUS (2026-11-07)
 
+> **Selo de estado (2026-12-22, C14):** tratado histórico de
+> 2026-11-07. Fórmulas e números valem para o recorte medido na época.
+> Implementação atual em `docs/ARQUITETURA.md`; resultados que falharam,
+> incluindo KN e subword como padrão, estão fechados em
+> `docs/DESCOBERTAS.md` e não devem ser reabertos sem hipótese nova.
+> Propostas das seções finais são especulativas (I6 e I7) ou pesquisa
+> aberta com ID próprio, como morfologia de raízes opacas (S9).
+
 > Cobre cada área do processo — tokenização, compilador e inferência —
 > com matemática do que está **no código**, literatura livre de referência
 > e propostas mínimas (escalares, com base empírico-matemática). Cada

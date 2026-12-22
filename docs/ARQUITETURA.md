@@ -24,6 +24,10 @@ Dois artefatos representam o estado atual:
 | `training/wikipedia_v11.gguf` + `training/spills/v11` (58 shards) | 1,2 GB + 662 MB | `AMADEUS_DIM_MASK=0x13` | chave reproduzível na inferência |
 | `training/wikipedia_v12.gguf` + `training/spills/v12` (56 shards) | 1,2 GB + 642 MB | `AMADEUS_DIM_MASK=0x11` | experimento sem `MORPH`; sem ganho na geração |
 
+A tabela acima descreve os artefatos originais medidos. Os v11 e v12
+regenerados em 2026-12-22 têm outros tamanhos e contagens de shards,
+registrados com hashes em `docs/MANIFESTO_ARTEFATOS_REGENERADOS.json`.
+
 ## 2. Camadas
 
 ```mermaid
@@ -56,7 +60,7 @@ flowchart TD
         G1 --> G2 --> G3
     end
     subgraph P["5. Persistência"]
-        P1["GGUF v3<br/>format_version 5"]
+        P1["GGUF v3<br/>format_version 6, lê v5"]
         P2["CUBO blob v2"]
         P3["shard .cuboshard v3 (lê v2)"]
         P1 --- P2 --- P3
@@ -355,12 +359,14 @@ contextos por flush), `AMADEUS_MIN_SUPPORT` (500), `AMADEUS_MIN_CAND`
 ### 8.1 GGUF
 
 Header GGUF v3; metadata `general.architecture = "amadeus"` e
-`amadeus.format_version = 5`. Tensores em F32; cada seção é alinhada a
-4 bytes.
+`amadeus.format_version = 6` nos arquivos novos. Arquivos v5 continuam
+lidos com a semântica histórica. Tensores em F32; cada seção é alinhada
+a 4 bytes. Contrato completo, migração e limites em
+`docs/FORMATO_PERSISTENCIA.md`.
 
 | Seção | Conteúdo |
 |---|---|
-| `lexicon.forms` | forma canônica por id (mais curta, desempate alfabético) |
+| `lexicon.forms` | registros numéricos id, morph, classe e estilo. As formas textuais vão nos KV `amadeus.lexicon.forms`, canônica por id, e `amadeus.lexicon.all` |
 | `amadeus.lexicon.all` (KV) | todas as formas `forma\tid\tmorph`, ordenadas |
 | `lexicon.roots`, `graph.data`, `lex_to_class.data` | raízes, GRAPH, classe |
 | `t2.head/gparent/class` | tabelas de concordância |
@@ -385,10 +391,13 @@ Header GGUF v3; metadata `general.architecture = "amadeus"` e
   geração acerta 11,37%. Experimento concluído, sem ganho material.
 - **Prefixos**: só `clause` grava `NNNNN.cuboshard`; sentence,
   paragraph e text gravam `sentence_NNNNN.cuboshard` etc. Assim dois
-  níveis não truncam o mmap um do outro (SIGBUS). `open_dir` ignora os
-  prefixados, então diretórios antigos continuam válidos.
+  níveis não truncam o mmap um do outro (SIGBUS). O load padrão religa
+  só o clause. Os prefixados só religam por opt-in
+  (`hier_shards_opt_in` ou `attach_hier_shards`), porque reativar esses
+  contextos muda a geração em cascata.
 - **`pending` no save**: o blob grava `table + pending`; sem isso os
-  contextos ainda não descarregados se perdiam.
+  contextos ainda não descarregados se perdiam. Chave presente nos dois
+  grava só o registro do pending, que é o que o leitor manteria.
 
 ## 9. Variáveis de ambiente
 

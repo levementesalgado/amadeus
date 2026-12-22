@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "id": "amadeus-artefatos-regenerados-2026-12-22",
+  "data_registro": "2026-12-22",
+  "estado": "artefatos equivalentes novos regenerados em 2026-12-22, sem garantia de bytes identicos aos artefatos apagados",
+  "como_verificar": "python3 tools/verifica_manifesto.py --manifesto docs/MANIFESTO_ARTEFATOS_REGENERADOS.json --raiz RAIZ_QUE_CONTEM_TRAINING",
+  "algoritmos": {
+    "hash_diretorio_v1": "SHA-256 das linhas UTF-8 nome_relativo<TAB>tamanho_bytes<TAB>sha256_hex<LF>, arquivos regulares ordenados pelo nome relativo em ordem lexicografica de pontos de codigo Unicode, sem cabecalho e sem subdiretorios",
+    "resumo_entradas_corpus_v1": "SHA-256 das linhas UTF-8 name<NUL>bytes<NUL>sha256<LF>, entradas do corpus-manifest ordenadas por name",
+    "resumo_secao_split_v1": "SHA-256 dos nomes da secao em UTF-8, um por linha com LF final, na ordem da lista versionada"
+  },
+  "codigo": {
+    "commit_base_deste_manifesto": "bbdc1d99783447f53d804eb7c8312fd922ee3c90",
+    "commit_que_gerou_os_artefatos": "desconhecido",
+    "observacao_commit": "os artefatos foram regenerados antes do PR 2 e com patch local somente de streaming no save_gguf, segundo o registro da regeneracao. O commit base acima e a base de codigo deste manifesto, nao uma afirmacao de que ele gerou os bytes.",
+    "equivalencia_declarada": "o PR 2 declara otimizar sem mudar modelo nem padrao e registrou saidas identicas com seed fixa nos modos medidos. Isso e equivalencia de comportamento declarada e medida naquele PR, nao identidade de bytes de treino.",
+    "campo_commit_no_corpus_manifest": "fb9ce0efe8f2f9d624495bf27b8535b0552cfe3d",
+    "campo_commit_presente_neste_clone": false,
+    "cargo_lock_sha256": "760ee026982777fc5c4ba7361e363fe51afc0509a9673e27d58d5493df47bdef",
+    "morfessor_roots_sha256": "52ac2e31923363362cb45f1ffd2e9ea498c3a528651e739807f2d8179df271bd",
+    "toolchain_rust": "desconhecido nos logs consultados",
+    "sistema_e_hardware": "desconhecido nos logs consultados, fora tempos e RSS dos logs de treino"
+  },
+  "artefatos": [
+    {
+      "id": "v11_gguf",
+      "tipo": "arquivo",
+      "papel": "modelo v11 regenerado, chave clause 0x13",
+      "caminho_logico": "training/wikipedia_v11.gguf",
+      "tamanho_bytes": 1248102575,
+      "sha256": "ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50"
+    },
+    {
+      "id": "v11_bin",
+      "tipo": "arquivo",
+      "papel": "bin final v11 pos self-play, nao e artefato completo com spill ou fatorado",
+      "caminho_logico": "training/wikipedia_v11.bin",
+      "tamanho_bytes": 7409284,
+      "sha256": "d8618a9306762dd971b27e6f6f53584fc508b0330802976090e43bd8c96d00ad"
+    },
+    {
+      "id": "v11_shards",
+      "tipo": "diretorio",
+      "papel": "shards v11 regenerados, 123 canonicos e 4 sentence_",
+      "caminho_logico": "training/spills/v11",
+      "arquivos": 127,
+      "tamanho_total_bytes": 732859010,
+      "sha256_diretorio": "2c4b8f5eac167115a93d0ead37022cba3f13677deb6f9731b2732bdbc16d7640",
+      "lista_hashes": {
+        "caminho_no_repo": "docs/manifesto-artefatos/shards-v11.tsv",
+        "tamanho_bytes": 11534,
+        "sha256": "fbfec12dddca70515995ca86c3d0f7315d3b295cc1f8daf86345cd42ee8c173d",
+        "formato": "nome_relativo<TAB>tamanho_bytes<TAB>sha256 por linha, ordem lexicografica, cabecalho com #"
+      }
+    },
+    {
+      "id": "v12_gguf",
+      "tipo": "arquivo",
+      "papel": "modelo v12 regenerado experimental, chave clause 0x11 sem MORPH",
+      "caminho_logico": "training/wikipedia_v12.gguf",
+      "tamanho_bytes": 1250328039,
+      "sha256": "a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514"
+    },
+    {
+      "id": "v12_bin",
+      "tipo": "arquivo",
+      "papel": "bin final v12 pos self-play, nao e artefato completo com spill ou fatorado",
+      "caminho_logico": "training/wikipedia_v12.bin",
+      "tamanho_bytes": 7409363,
+      "sha256": "86c81880a23f368b1adcee0862c3036c1f1c742510206090463397e9a206a395"
+    },
+    {
+      "id": "v12_shards",
+      "tipo": "diretorio",
+      "papel": "shards v12 regenerados, 120 canonicos e 4 sentence_",
+      "caminho_logico": "training/spills/v12",
+      "arquivos": 124,
+      "tamanho_total_bytes": 716713578,
+      "sha256_diretorio": "aeabc90da22f8e339b43317e1fd6d41a3a754628dff424ffbfc01f7ad53718bc",
+      "lista_hashes": {
+        "caminho_no_repo": "docs/manifesto-artefatos/shards-v12.tsv",
+        "tamanho_bytes": 11267,
+        "sha256": "abf6a1d1a15bbceaf1cf97cf1b4af71ae245e224653ddfee3ed32c6d2b50159f",
+        "formato": "nome_relativo<TAB>tamanho_bytes<TAB>sha256 por linha, ordem lexicografica, cabecalho com #"
+      }
+    },
+    {
+      "id": "corpus_manifest",
+      "tipo": "arquivo",
+      "papel": "manifesto externo do corpus com nome, tamanho e SHA-256 de cada documento",
+      "caminho_logico": "training/corpus-manifest.json",
+      "tamanho_bytes": 1745367,
+      "sha256": "2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0"
+    }
+  ],
+  "corpus": {
+    "layout_local": {
+      "mistura_dir": "training/mistura_v7",
+      "narrativa_dir": "training/narrative_carolina",
+      "observacao": "na regeneracao, mistura_v7 era um diretorio de links simbolicos para os documentos das duas fontes wiki. O verificador le o conteudo pelo caminho logico, com ou sem link."
+    },
+    "fontes": [
+      {
+        "nome": "ptwiki dump",
+        "arquivo": "ptwiki-20261101-pages-articles.xml.bz2",
+        "tamanho_bytes": 2788031744,
+        "md5_publicado_e_conferido": "ee3ac0cd5e52186fd5a0f7e52f9592d4",
+        "sha1_publicado_e_conferido": "e6c50159d52793453c20a69b0d638ef30b477d55",
+        "sha256_local": "e05ee950216eca655ca47f56512f64e98159e1ab44446049ac111020c2d49bae",
+        "amostragem": "tools/resample_dump.py, reservoir R, k 3000, seed 42, narrativa vazia nesta etapa",
+        "escaneadas": 2821872,
+        "elegiveis": 236211,
+        "descartadas": 2585661,
+        "reservatorio": 3000
+      },
+      {
+        "nome": "Corpus Carolina wik",
+        "revisao": "55e63a519393c70a48dcfa14a558499c6bb0583b",
+        "amostragem": "tools/carolina_load.py, reservoir R, seed 42 no codigo da ferramenta",
+        "arquivos_xml": 193,
+        "escaneados": 957501,
+        "elegiveis": 261912,
+        "descartados": 695589,
+        "reservatorio": 3000
+      },
+      {
+        "nome": "Corpus Carolina pub narrativa",
+        "revisao": "55e63a519393c70a48dcfa14a558499c6bb0583b",
+        "extraidos": 26,
+        "elegiveis": 21,
+        "descartados": 5,
+        "aceitos_no_treino": 20,
+        "observacao": "um documento elegivel cai no filtro de portugues ou tamanho do train_wikipedia e esta na secao narrativa_excluidos_filtro do split"
+      }
+    ],
+    "mistura": {
+      "documentos": 6000,
+      "composicao": "3000 ptwiki mais 3000 Carolina wik",
+      "bytes_documentos": 44749604
+    },
+    "narrativa": {
+      "documentos_no_corpus_manifest": 21,
+      "bytes_documentos": 3689279,
+      "aceitos_no_treino": 20
+    },
+    "corpus_manifest": {
+      "caminho_logico": "training/corpus-manifest.json",
+      "tamanho_bytes": 1745367,
+      "sha256": "2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0",
+      "entradas": 6021,
+      "bytes_total": 48438883,
+      "resumo_entradas_sha256": "87b47592986eeea551ad2eedc4ef37984550a516832de21b7aae92b5b3102df2",
+      "contagens_declaradas": {
+        "mistura": 6000,
+        "narrative": 21
+      },
+      "observacao": "os caminhos source dentro do corpus-manifest externo sao absolutos da maquina da regeneracao. O verificador nao depende deles: usa nome e layout local esperado."
+    },
+    "split": {
+      "regra": "documentos wiki de mistura_v7 apos strip_gutenberg, tamanho limpo maior que 100 bytes e is_portuguese. Held-out quando article_hash do nome sem extensao, FNV-1a com seed 42, tem resto mod 1000 menor que 100. Narrativa aceita entra sempre no treino, sem split.",
+      "holdout_frac": 0.1,
+      "seed_hash": 42,
+      "conferencia": "a replicacao somente leitura da regra sobre o corpus local reproduziu os numeros dos logs de treino: 5154 treino, 570 held-out, 20 narrativa, 5744 arquivos totais",
+      "secoes": {
+        "wiki_treino": {
+          "arquivos": 5154,
+          "sha256_nomes": "8e1208e0477e1dbe20a1e169844221ba1870a884da3d4a1458b258d3df726474"
+        },
+        "wiki_held_out": {
+          "arquivos": 570,
+          "sha256_nomes": "2b1c8564b48a9586e79cc9c1b534c200474271a7fc47a208aa14b3308d553c60"
+        },
+        "wiki_excluidos_filtro": {
+          "arquivos": 276,
+          "sha256_nomes": "a332f3ce04dda5350c79bf72d69c8b9620e649fc2219464f43494d9f845090a0"
+        },
+        "narrativa_treino": {
+          "arquivos": 20,
+          "sha256_nomes": "1f3345781e997566062911d9ee067f08deec5d099499bd7bf5d59d726e12c8f9"
+        },
+        "narrativa_excluidos_filtro": {
+          "arquivos": 1,
+          "sha256_nomes": "058e35eb9c6c45e50739d4fa53516b9a0e7e30dc0f058b92ed28d923fa41d43f"
+        }
+      },
+      "lista_no_repo": {
+        "caminho_no_repo": "docs/manifesto-artefatos/split-mistura-v7.txt",
+        "tamanho_bytes": 202657,
+        "sha256": "e9248d8e502882285e16a2c400dccaa98cf1cf56142da9607eeeafa3d3e1f9ec",
+        "formato": "nomes sem extensao .txt, um por linha, secoes marcadas com # secao: nome"
+      }
+    }
+  },
+  "receita": {
+    "estado": "parcialmente reconstruida. Itens marcados comprovado aparecem nos logs de treino da regeneracao. Itens marcados receita historica vem da receita documentada do v12 e nao foram comprovados por log da regeneracao.",
+    "binario": "train_wikipedia em release",
+    "flags_comuns": {
+      "--wiki-dir": "training/mistura_v7",
+      "--narrative-dir": "training/narrative_carolina",
+      "--holdout-frac": 0.1,
+      "--max-tokens": "desconhecido na regeneracao; receita historica documentada usa 14000000 e os logs registram 7349446 tokens compilados"
+    },
+    "por_modelo": {
+      "v11": {
+        "env_comprovado_por_log": {
+          "AMADEUS_MIN_DF": 3,
+          "AMADEUS_DIM_MASK": "0x13"
+        },
+        "spill_dir": "training/spills/v11",
+        "out_bin": "training/wikipedia_v11.bin",
+        "out_gguf": "training/wikipedia_v11.gguf",
+        "log": "train-v11.log, parede 624.97 s, RSS maximo 5707924 KB, saida 0"
+      },
+      "v12": {
+        "env_comprovado_por_log": {
+          "AMADEUS_MIN_DF": 3,
+          "AMADEUS_DIM_MASK": "0x11"
+        },
+        "spill_dir": "training/spills/v12",
+        "out_bin": "training/wikipedia_v12.bin",
+        "out_gguf": "training/wikipedia_v12.gguf",
+        "log": "train-v12-streaming.log, parede 690.77 s, RSS maximo 5689392 KB, saida 0",
+        "tentativas_anteriores": "duas tentativas v12 morreram por OOM no save antes do patch local de streaming. Os bins e spills dessas tentativas nao fazem parte deste manifesto."
+      }
+    },
+    "env_receita_historica_nao_comprovado": {
+      "AMADEUS_SUBWORD": 1,
+      "AMADEUS_SPILL_THRESHOLD": 500000
+    },
+    "env_desconhecido": [
+      "AMADEUS_EXTRA_ROOTS",
+      "AMADEUS_FILTRO_RUIDO",
+      "AMADEUS_KN_MOD",
+      "AMADEUS_KN_CONT",
+      "AMADEUS_MIN_CAND",
+      "AMADEUS_MIN_SUPPORT",
+      "AMADEUS_UNIGRAM_WEIGHT",
+      "AMADEUS_KN_DISCOUNT",
+      "AMADEUS_FREEZE_LAMBDA",
+      "RUSTFLAGS",
+      "numero de threads"
+    ],
+    "seeds": {
+      "amostragem_ptwiki": 42,
+      "amostragem_carolina_wik": 42,
+      "hash_do_split": 42,
+      "svd_no_codigo_base": 42,
+      "rng_da_gramatica_e_self_play": "sem seed fixa no codigo base, fastrand::Rng::new()",
+      "geracao": "fora deste manifesto; seed de avaliacao cega nao e registrada aqui"
+    },
+    "numeros_dos_logs": {
+      "arquivos_totais": 5744,
+      "wiki_treino": 5154,
+      "wiki_held_out": 570,
+      "narrativa_treino": 20,
+      "filtro_df": "131956 de 192488 tipos removidos, 250563 ocorrencias",
+      "frases_extraidas": 292022,
+      "frases_ingles_descartadas": 975,
+      "frases_ruido_descartadas": 0,
+      "tokens_compilados": 7349446,
+      "frases_held_out_compiladas": 30194
+    }
+  },
+  "limites_de_reprodutibilidade": [
+    "Este manifesto prova identidade dos artefatos regenerados listados. Ele nao prova identidade com os artefatos apagados.",
+    "Retreino com a mesma receita nao promete os mesmos bytes: o RNG da gramatica e do self-play nao tem seed fixa no codigo base e a ordem de HashMap pode mudar bytes de save.",
+    "O commit exato que gerou os artefatos e o patch local de streaming nao estao versionados neste manifesto. Sem eles, a receita e reconstrucao parcial, nao replay exato.",
+    "GGUF, bin, shards e corpus continuam fora do Git. Sem acesso a copia externa, o manifesto permite conferir uma copia, mas nao recuperar o conteudo.",
+    "O bin sozinho nao representa artefato completo com spill ou fatorado. Conferencia completa exige GGUF mais diretorio de shards do mesmo modelo.",
+    "Contagens historicas de shards de v11 e v12 em documentos antigos nao descrevem estes artefatos regenerados. Valem os numeros deste manifesto para a regeneracao de 2026-12-22.",
+    "Held-out aqui e o split interno do treino regenerado. Ele estima lambdas por faixa na fase 7.5 e nao substitui held-out externo prospectivo para afirmacao nova de generalizacao."
+  ],
+  "desconhecidos": [
+    "commit exato e diff do patch local de streaming usados na regeneracao",
+    "comando literal de treino, incluindo max-tokens e variaveis de ambiente nao registradas em log",
+    "toolchain Rust, sistema, CPU e numero de threads da regeneracao",
+    "local de arquivamento de longo prazo dos artefatos grandes e do corpus"
+  ]
+}
