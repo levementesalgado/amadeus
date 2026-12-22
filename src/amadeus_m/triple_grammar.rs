@@ -249,6 +249,54 @@ fn gguf_tensor_range(
     Some(start..end)
 }
 
+/// Agregado de diagnóstico de mecanismo, preenchido somente quando
+/// `diagnostico_mecanismo` está ligado para massa e entropia. Contadores
+/// de explore são registrados sempre, porque não consomem RNG, e são
+/// zerados por `reset_estado_geracao`.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticoMecanismo {
+    pub amostras_massa: u64,
+    pub soma_fracoes_ordem: Vec<f64>,
+    pub soma_fracao_unigrama: f64,
+    pub soma_fracao_graph: f64,
+    pub soma_fracao_podada_relativa: f64,
+    pub soma_entropia_bits: f64,
+    pub soma_suporte: u64,
+    pub candidato_no_suporte: u64,
+    pub candidato_total: u64,
+    pub soma_prob_candidato: f64,
+    pub explore_t2_tentativas: u64,
+    pub explore_t2_disparos: u64,
+    pub explore_t3_tentativas: u64,
+    pub explore_t3_disparos: u64,
+    pub explore_snn_tentativas: u64,
+    pub explore_snn_disparos: u64,
+}
+
+impl DiagnosticoMecanismo {
+    fn registrar_massa(&mut self, diag: &crate::amadeus_m::hypercube::DiagnosticoMassa) {
+        self.amostras_massa += 1;
+        if self.soma_fracoes_ordem.len() < diag.fracoes_ordem.len() {
+            self.soma_fracoes_ordem.resize(diag.fracoes_ordem.len(), 0.0);
+        }
+        for (i, fracao) in diag.fracoes_ordem.iter().enumerate() {
+            self.soma_fracoes_ordem[i] += fracao;
+        }
+        self.soma_fracao_unigrama += diag.fracao_unigrama;
+        self.soma_fracao_graph += diag.fracao_graph;
+        self.soma_fracao_podada_relativa += diag.fracao_podada_relativa;
+        self.soma_entropia_bits += diag.entropia_bits;
+        self.soma_suporte += diag.suporte as u64;
+        if let Some(no_suporte) = diag.candidato_no_suporte {
+            self.candidato_total += 1;
+            if no_suporte { self.candidato_no_suporte += 1; }
+        }
+        if let Some(prob) = diag.prob_candidato {
+            self.soma_prob_candidato += prob;
+        }
+    }
+}
+
 pub struct TripleGrammar {
     pub syntax_order: usize,
     // Hipercubo hierárquico 4 níveis
@@ -351,6 +399,32 @@ pub struct TripleGrammar {
     /// leitura histórica dos artefatos existentes, inclusive os já
     /// avaliados. Ligar muda a distribuição de concordância carregada.
     pub recuperar_t2_class_legado: bool,
+    /// Diagnóstico opt-in de massa, entropia, suporte e explore.
+    /// Desligado por padrão. Ligar recomputa a distribuição clause para
+    /// diagnóstico, sem consumir RNG e sem mudar a amostra.
+    pub diagnostico_mecanismo: bool,
+    pub diagnostico: DiagnosticoMecanismo,
+    /// Realização de superfície por par lex e morph. Desligada por
+    /// padrão: desligada emite `lex_forms[lex]`, como historicamente.
+    pub realizacao_lex_morph: bool,
+    pub superficie_acertos: u64,
+    pub superficie_fallbacks: u64,
+    /// Explore gramatical ponderado por contagem em T2 e T3. Desligado
+    /// por padrão: desligado mantém explore uniforme entre chaves.
+    pub explore_gramatical_ponderado: bool,
+    /// Mistura de distribuições no T2 multi-hop. Desligada por padrão:
+    /// desligada mantém a média histórica de bitfield.
+    pub mistura_t2_multi_hop: bool,
+    /// Temperaturas por etapa. `None` usa `temperature` global.
+    pub temp_cubo: Option<f32>,
+    pub temp_t2: Option<f32>,
+    pub temp_t3: Option<f32>,
+    pub temp_coesao: Option<f32>,
+    /// Explore por etapa. `None` usa `exploration_rate` global.
+    pub explore_cubo: Option<f32>,
+    pub explore_t2: Option<f32>,
+    pub explore_t3: Option<f32>,
+    pub explore_snn: Option<f32>,
 }
 
 impl TripleGrammar {
@@ -402,6 +476,21 @@ impl TripleGrammar {
             restrito: std::env::var("AMADEUS_RESTRITO").is_ok_and(|v| v == "1"),
             hier_shards_opt_in: false,
             recuperar_t2_class_legado: false,
+            diagnostico_mecanismo: false,
+            diagnostico: DiagnosticoMecanismo::default(),
+            realizacao_lex_morph: false,
+            superficie_acertos: 0,
+            superficie_fallbacks: 0,
+            explore_gramatical_ponderado: false,
+            mistura_t2_multi_hop: false,
+            temp_cubo: None,
+            temp_t2: None,
+            temp_t3: None,
+            temp_coesao: None,
+            explore_cubo: None,
+            explore_t2: None,
+            explore_t3: None,
+            explore_snn: None,
         }
     }
 
@@ -425,6 +514,94 @@ impl TripleGrammar {
             self.hier.paragraph.attach_shards_prefixado(dir, "paragraph")?,
             self.hier.text.attach_shards_prefixado(dir, "text")?,
         ])
+    }
+
+    fn temperatura_cubo(&self) -> f32 { self.temp_cubo.unwrap_or(self.temperature).max(0.01) }
+    fn temperatura_t2(&self) -> f32 { self.temp_t2.unwrap_or(self.temperature).max(0.01) }
+    fn temperatura_t3(&self) -> f32 { self.temp_t3.unwrap_or(self.temperature).max(0.01) }
+    fn temperatura_coesao(&self) -> f32 { self.temp_coesao.unwrap_or(self.temperature).max(0.01) }
+    fn explore_cubo_efetivo(&self) -> f32 { self.explore_cubo.unwrap_or(self.exploration_rate) }
+    fn explore_t2_efetivo(&self) -> f32 { self.explore_t2.unwrap_or(self.exploration_rate) }
+    fn explore_t3_efetivo(&self) -> f32 { self.explore_t3.unwrap_or(self.exploration_rate) }
+    fn explore_snn_efetivo(&self) -> f32 { self.explore_snn.unwrap_or(self.exploration_rate) }
+
+    /// Reset explícito do estado volátil de geração.
+    ///
+    /// Zera tópico, gráficos recentes, pilha de cláusulas, membranas da
+    /// SNN, contadores de diagnóstico e de superfície. Com `seed`, também
+    /// reinicia o RNG da gramática e o RNG hierárquico. Não toca pesos,
+    /// tabelas, shards, léxico, parâmetros nem flags. Histórico de tokens
+    /// pertence ao chamador e não é apagado aqui.
+    pub fn reset_estado_geracao(&mut self, seed: Option<u64>) {
+        self.topic_graph = 0;
+        self.recent_graphs.clear();
+        self.clause_stack.clear();
+        self.snn_passos = 0;
+        self.snn_mantidos = 0;
+        self.diagnostico = DiagnosticoMecanismo::default();
+        self.superficie_acertos = 0;
+        self.superficie_fallbacks = 0;
+        if let Some(net) = self.snn.as_mut() {
+            net.reset();
+        }
+        self.hier.clause.reset_contadores_diagnostico();
+        self.hier.sentence.reset_contadores_diagnostico();
+        self.hier.paragraph.reset_contadores_diagnostico();
+        self.hier.text.reset_contadores_diagnostico();
+        if let Some(f) = self.factored.as_mut() {
+            f.reset_contadores_diagnostico();
+        }
+        if let Some(seed) = seed {
+            self.rng = fastrand::Rng::with_seed(seed);
+            self.hier.seed(seed);
+        }
+    }
+
+    /// Forma de superfície de um token.
+    ///
+    /// Desligado, devolve `lex_forms[lex]`, comportamento histórico e sem
+    /// contadores. Ligado, procura o par exato lex e morph em
+    /// `id_morph_form`, ignorando só o bit de continuação subword. Acerto
+    /// exige forma não vazia dentro do suporte do par. Fallback devolve
+    /// `lex_forms[lex]`. Não força morfologia canônica: imprime a escolha
+    /// de morph já amostrada quando ela existe no inventário.
+    pub fn realizar_forma(&mut self, lex: u32, morph: u16) -> String {
+        if !self.realizacao_lex_morph {
+            return self.lex_forms.get(lex as usize).cloned().unwrap_or_default();
+        }
+        let morph_suporte = morph & !crate::amadeus_m::token7::SUB_MORPH_CONT;
+        if let Some(forma) = self.id_morph_form.get(&(lex, morph_suporte)) {
+            if !forma.is_empty() {
+                self.superficie_acertos += 1;
+                return forma.clone();
+            }
+        }
+        self.superficie_fallbacks += 1;
+        self.lex_forms.get(lex as usize).cloned().unwrap_or_default()
+    }
+
+    fn registrar_diagnostico_clausula(
+        &mut self,
+        history: &[Token7],
+        clause_depths: &[u8],
+        candidato: Option<u32>,
+    ) {
+        if !self.diagnostico_mecanismo {
+            return;
+        }
+        let (graph, alpha) = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
+            (Some(&self.graph), self.graph_alpha)
+        } else {
+            (None, 0.0)
+        };
+        let diag = self.hier.clause.diagnostico_massa(
+            history,
+            clause_depths,
+            graph,
+            alpha,
+            candidato,
+        );
+        self.diagnostico.registrar_massa(&diag);
     }
 
     /// Há fatorado materializado ou persistido aguardando parse.
@@ -620,22 +797,32 @@ impl TripleGrammar {
     // ─── Amostragem via SNN (substitui cascade T3) ───
 
     pub fn snn_sample(&mut self, morph: u16, syn_func: u8, style: u16, candidate: u32) -> u32 {
+        let explore = self.explore_snn_efetivo();
+        let temp = self.temperature;
         let net = self.snn.as_mut().unwrap();
         let enc = self.snn_enc.as_ref().unwrap();
-        crate::amadeus_m::snn::snn_sample_lex(
+        let (classe, disparou) = crate::amadeus_m::snn::snn_sample_lex_diag(
             net, enc, morph, syn_func, style,
-            candidate, self.temperature, self.exploration_rate, &mut self.rng,
-        )
+            candidate, temp, explore, &mut self.rng,
+        );
+        self.diagnostico.explore_snn_tentativas += 1;
+        if disparou { self.diagnostico.explore_snn_disparos += 1; }
+        classe
     }
 
     /// SNN recorrente: mantém membrana entre tokens
     pub fn snn_sample_recurrent(&mut self, morph: u16, syn_func: u8, style: u16, candidate: u32) -> u32 {
+        let explore = self.explore_snn_efetivo();
+        let temp = self.temperature;
         let net = self.snn.as_mut().unwrap();
         let enc = self.snn_enc.as_ref().unwrap();
-        crate::amadeus_m::snn::snn_sample_lex_recurrent(
+        let (classe, disparou) = crate::amadeus_m::snn::snn_sample_lex_recurrent_diag(
             net, enc, morph, syn_func, style,
-            candidate, self.temperature, self.exploration_rate, &mut self.rng,
-        )
+            candidate, temp, explore, &mut self.rng,
+        );
+        self.diagnostico.explore_snn_tentativas += 1;
+        if disparou { self.diagnostico.explore_snn_disparos += 1; }
+        classe
     }
 
     // ─── Amostragem com fallback: SNN → cascade legada ───
@@ -1001,8 +1188,8 @@ impl TripleGrammar {
         history: &[Token7],
         clause_depths: &[u8],
     ) -> (u32, u8) {
-        let temp = self.temperature.max(0.01);
-        let explore = self.exploration_rate;
+        let temp = self.temperatura_cubo();
+        let explore = self.explore_cubo_efetivo();
 
         // 1. CUBO prediz: qual classe vem depois?
         let cubo_lex = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
@@ -1060,9 +1247,9 @@ impl TripleGrammar {
 
                 // 1. CUBO prediz classe
                 let cubo_lex = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
-                    self.hier.clause.sample_lex_modulated(&syn_history, &clause_depths, self.temperature.max(0.01), self.exploration_rate, &mut self.rng, Some(&self.graph), self.graph_alpha)
+                    self.hier.clause.sample_lex_modulated(&syn_history, &clause_depths, self.temperatura_cubo(), self.explore_cubo_efetivo(), &mut self.rng, Some(&self.graph), self.graph_alpha)
                 } else {
-                    self.hier.clause.sample_lex(&syn_history, &clause_depths, self.temperature.max(0.01), self.exploration_rate, &mut self.rng)
+                    self.hier.clause.sample_lex(&syn_history, &clause_depths, self.temperatura_cubo(), self.explore_cubo_efetivo(), &mut self.rng)
                 };
                 if cubo_lex == 0 { break; }
 
@@ -1074,7 +1261,7 @@ impl TripleGrammar {
                 // 3. Amostragem coesa
                 let final_lex = self.sample_cohesive(
                     refined.morph, refined.syn_func, refined.style,
-                    predicted_class, self.temperature,
+                    predicted_class, self.temperatura_coesao(),
                 );
 
                 let final_lex = if final_lex == 0 { cubo_lex } else { final_lex };
@@ -1103,8 +1290,8 @@ impl TripleGrammar {
         let mut out: Vec<Token7> = Vec::new();
 
         for _ in 0..max_len {
-            let temp = self.temperature.max(0.01);
-            let explore = self.exploration_rate;
+            let temp = self.temperatura_cubo();
+            let explore = self.explore_cubo_efetivo();
 
             // 1. CUBO prediz classe via estrutura sintática
             let syn_history = if out.len() >= 2 { assign_dependencies(&out) } else { out.clone() };
@@ -1126,7 +1313,7 @@ impl TripleGrammar {
             // 3. Amostragem coesa: T3 (morfologia) + GRAPH (semântica)
             let final_lex = self.sample_cohesive(
                 refined.morph, refined.syn_func, refined.style,
-                predicted_class, temp,
+                predicted_class, self.temperatura_coesao(),
             );
 
             let final_lex = if final_lex == 0 { cubo_lex } else { final_lex };
@@ -1461,8 +1648,8 @@ impl TripleGrammar {
 
     fn refine_token(&mut self, history: &[Token7], lex: u32) -> Token7 {
         if lex == 0 { return Token7::new(0, 0); }
-        let temp = self.temperature.max(0.01);
-        let explore = self.exploration_rate;
+        let temp = self.temperatura_cubo();
+        let explore = self.explore_cubo_efetivo();
 
         let syn_history = if history.len() >= 2 { assign_dependencies(history) } else { history.to_vec() };
         let clause_depths = self.current_clause_depths(&syn_history);
@@ -1503,14 +1690,15 @@ impl TripleGrammar {
     pub fn sample_token(&mut self, history: &[Token7]) -> Token7 {
         let syn_history = if history.len() >= 2 { assign_dependencies(history) } else { history.to_vec() };
         let clause_depths = self.current_clause_depths(&syn_history);
-        let temp = self.temperature.max(0.01);
-        let explore = self.exploration_rate;
+        let temp = self.temperatura_cubo();
+        let explore = self.explore_cubo_efetivo();
 
         let lex = if self.graph_alpha > 0.0 && !self.graph.is_empty() {
             self.hier.clause.sample_lex_modulated(&syn_history, &clause_depths, temp, explore, &mut self.rng, Some(&self.graph), self.graph_alpha)
         } else {
             self.hier.clause.sample_lex(&syn_history, &clause_depths, temp, explore, &mut self.rng)
         };
+        self.registrar_diagnostico_clausula(&syn_history, &clause_depths, Some(lex));
         if lex == 0 { return Token7::new(0, 0); }
         self.refine_token(&syn_history, lex)
     }
@@ -1537,8 +1725,8 @@ impl TripleGrammar {
     // ─── T2 multi-hop: head + avô ───
 
     fn sample_features_multi_hop(&mut self, history: &[Token7], syn_off: i16, curr_cls: u8, _depths: &[u8]) -> (u16, u16) {
-        let temp = self.temperature.max(0.01);
-        let explore = self.exploration_rate;
+        let temp = self.temperatura_t2();
+        let explore = self.explore_t2_efetivo();
 
         let head_idx = history.len() as i16 + syn_off;
         let head = if syn_off < 0 && head_idx >= 0 && (head_idx as usize) < history.len() {
@@ -1555,6 +1743,12 @@ impl TripleGrammar {
             if gp_idx >= 0 && (gp_idx as usize) < history.len() && (gp_idx as usize) != head_idx as usize {
                 let gp = &history[gp_idx as usize];
                 let gpkey = (gp.morph, gp.style, curr_cls);
+                if self.mistura_t2_multi_hop {
+                    let headkey = (head_morph, head_style, curr_cls);
+                    if let Some(res) = self.sample_t2_mistura(&gpkey, &headkey, temp, explore) {
+                        return res;
+                    }
+                }
                 if let Some(res) = self.sample_t2_key(&gpkey, temp, explore) {
                     // Interpolar com head: 0.4 gp + 0.6 head (soft)
                     let head_res = self.sample_t2_key(&(head_morph, head_style, curr_cls), temp, explore);
@@ -1579,52 +1773,175 @@ impl TripleGrammar {
         ((head_morph & !0x07), head_style)
     }
 
+    fn registrar_explore_t2(&mut self, disparou: bool) {
+        self.diagnostico.explore_t2_tentativas += 1;
+        if disparou { self.diagnostico.explore_t2_disparos += 1; }
+    }
+
     fn sample_t2_key(&mut self, key: &(u16, u16, u8), temp: f32, explore: f32) -> Option<(u16, u16)> {
-        let candidates = self.agreement.get(key)?;
-        let total = *self.agreement_totals.get(key)?;
-        Self::sample_t2_dist(&mut self.rng, candidates, total, temp, explore)
+        let ponderado = self.explore_gramatical_ponderado;
+        let resultado = {
+            let candidates = self.agreement.get(key)?;
+            let total = *self.agreement_totals.get(key)?;
+            Self::sample_t2_dist_diag(&mut self.rng, candidates, total, temp, explore, ponderado)
+        };
+        if let Some((valor, disparou)) = resultado {
+            self.registrar_explore_t2(disparou);
+            Some(valor)
+        } else {
+            None
+        }
     }
 
     fn sample_t2_class(&mut self, cls: u8, temp: f32, explore: f32) -> Option<(u16, u16)> {
-        let candidates = self.agreement_class.get(&cls)?;
-        let total = *self.agreement_class_totals.get(&cls)?;
-        Self::sample_t2_dist(&mut self.rng, candidates, total, temp, explore)
+        let ponderado = self.explore_gramatical_ponderado;
+        let resultado = {
+            let candidates = self.agreement_class.get(&cls)?;
+            let total = *self.agreement_class_totals.get(&cls)?;
+            Self::sample_t2_dist_diag(&mut self.rng, candidates, total, temp, explore, ponderado)
+        };
+        if let Some((valor, disparou)) = resultado {
+            self.registrar_explore_t2(disparou);
+            Some(valor)
+        } else {
+            None
+        }
     }
 
+    /// Mistura opt-in das distribuições do avô e do head.
+    ///
+    /// Cada fonte é temperada e normalizada separadamente. A mistura é
+    /// 0,4 avô mais 0,6 head sobre a união dos suportes. O par amostrado
+    /// sempre existe em pelo menos uma fonte. Isso substitui, só com a
+    /// flag ligada, a média histórica de bitfield que podia inventar
+    /// morph e style fora do suporte. A sequência de RNG difere do
+    /// caminho histórico porque há uma amostragem, não duas.
+    fn sample_t2_mistura(
+        &mut self,
+        gpkey: &(u16, u16, u8),
+        headkey: &(u16, u16, u8),
+        temp: f32,
+        explore: f32,
+    ) -> Option<(u16, u16)> {
+        let gp = self.agreement.get(gpkey)?.clone();
+        let gp_total = *self.agreement_totals.get(gpkey)?;
+        let head = self.agreement.get(headkey)?.clone();
+        let head_total = *self.agreement_totals.get(headkey)?;
+        if gp_total < 1.0 || head_total < 1.0 {
+            return None;
+        }
+        let mut mistura: HashMap<(u16, u16), f64> = HashMap::new();
+        for (fonte, peso_fonte) in [(&gp, 0.4f64), (&head, 0.6f64)] {
+            let mut pesos: Vec<((u16, u16), f64)> = Vec::new();
+            for (&valor, &count) in fonte {
+                if count <= 0.0 { continue; }
+                let peso = (count as f64).powf(1.0 / temp.max(0.01) as f64);
+                if peso > 0.0 && peso.is_finite() {
+                    pesos.push((valor, peso));
+                }
+            }
+            pesos.sort_unstable_by_key(|&(valor, _)| valor);
+            let soma: f64 = pesos.iter().map(|(_, peso)| *peso).sum();
+            if soma <= 0.0 {
+                return None;
+            }
+            for (valor, peso) in pesos {
+                *mistura.entry(valor).or_insert(0.0) += peso_fonte * peso / soma;
+            }
+        }
+        if mistura.is_empty() {
+            return None;
+        }
+        let mut itens: Vec<((u16, u16), f64)> = mistura.into_iter().collect();
+        itens.sort_unstable_by_key(|&(valor, _)| valor);
+        self.diagnostico.explore_t2_tentativas += 1;
+        if self.rng.f32() < explore {
+            self.diagnostico.explore_t2_disparos += 1;
+            if self.explore_gramatical_ponderado {
+                let soma: f64 = itens.iter().map(|(_, peso)| *peso).sum();
+                let mut r = self.rng.f64() * soma;
+                for &(valor, peso) in &itens {
+                    r -= peso;
+                    if r <= 0.0 { return Some(valor); }
+                }
+                return itens.last().map(|x| x.0);
+            }
+            return Some(itens[self.rng.usize(0..itens.len())].0);
+        }
+        let soma: f64 = itens.iter().map(|(_, peso)| *peso).sum();
+        if soma <= 0.0 || !soma.is_finite() {
+            return None;
+        }
+        let mut r = self.rng.f64() * soma;
+        for &(valor, peso) in &itens {
+            r -= peso;
+            if r <= 0.0 { return Some(valor); }
+        }
+        itens.last().map(|x| x.0)
+    }
+
+    #[cfg(test)]
     fn sample_t2_dist(rng: &mut fastrand::Rng, candidates: &HashMap<(u16, u16), f32>, total: f32, temp: f32, explore: f32) -> Option<(u16, u16)> {
+        Self::sample_t2_dist_diag(rng, candidates, total, temp, explore, false).map(|(valor, _)| valor)
+    }
+
+    fn sample_t2_dist_diag(
+        rng: &mut fastrand::Rng,
+        candidates: &HashMap<(u16, u16), f32>,
+        total: f32,
+        temp: f32,
+        explore: f32,
+        explore_ponderado: bool,
+    ) -> Option<((u16, u16), bool)> {
         if total < 1.0 { return None; }
         if rng.f32() < explore {
             // Ordem estável: a iteração do HashMap muda entre processos
             // (hasher com seed aleatória) e quebrava `--seed`.
-            let mut filtered: Vec<(u16, u16)> = candidates.keys().copied().collect();
-            if filtered.is_empty() { return None; }
-            filtered.sort_unstable();
-            return Some(filtered[rng.usize(0..filtered.len())]);
+            let mut itens: Vec<((u16, u16), f32)> = candidates
+                .iter()
+                .map(|(&valor, &count)| (valor, count))
+                .filter(|(_, count)| *count > 0.0)
+                .collect();
+            if itens.is_empty() { return None; }
+            itens.sort_unstable_by_key(|&(valor, _)| valor);
+            if explore_ponderado {
+                let soma: f64 = itens.iter().map(|(_, count)| *count as f64).sum();
+                let mut r = rng.f64() * soma;
+                for &(valor, count) in &itens {
+                    r -= count as f64;
+                    if r <= 0.0 { return Some((valor, true)); }
+                }
+                return itens.last().map(|x| (x.0, true));
+            }
+            return Some((itens[rng.usize(0..itens.len())].0, true));
         }
-        let mut sum = 0.0f64;
         let mut probs: Vec<((u16, u16), f64)> = Vec::new();
         for (&v, &count) in candidates {
             let w = (count as f64).powf(1.0 / temp as f64);
-            if w > 0.0 { sum += w; probs.push((v, w)); }
+            if w > 0.0 { probs.push((v, w)); }
         }
-        if sum <= 0.0 { return None; }
         probs.sort_unstable_by_key(|&(v, _)| v);
+        let sum: f64 = probs.iter().map(|(_, w)| *w).sum();
+        if sum <= 0.0 { return None; }
         let mut r = rng.f64() * sum;
-        for &(v, w) in &probs { r -= w; if r <= 0.0 { return Some(v); } }
-        probs.last().map(|x| x.0)
+        for &(v, w) in &probs { r -= w; if r <= 0.0 { return Some((v, false)); } }
+        probs.last().map(|x| (x.0, false))
     }
 
     // ─── T3 cascata (inalterada) ───
 
     pub fn sample_lex_full(&mut self, morph: u16, syn_func: u8, style: u16, cls: u8, candidate: u32) -> u32 {
-        let temp = self.temperature.max(0.01);
-        let explore = self.exploration_rate;
+        let temp = self.temperatura_t3();
+        let explore = self.explore_t3_efetivo();
+        let ponderado = self.explore_gramatical_ponderado;
 
         // Se o candidato do CUBO existe na T3 exata, usá-lo
         let key = (morph, syn_func, style);
         if let Some(map) = self.lexicon.get(&key) {
             if map.contains_key(&candidate) { return candidate; }
-            if let Some(id) = Self::sample_lex_map(&mut self.rng, map, *self.lexicon_totals.get(&key).unwrap_or(&0.0), temp, explore) {
+            if let Some((id, disparou)) = Self::sample_lex_map_diag(&mut self.rng, map, *self.lexicon_totals.get(&key).unwrap_or(&0.0), temp, explore, ponderado) {
+                self.diagnostico.explore_t3_tentativas += 1;
+                if disparou { self.diagnostico.explore_t3_disparos += 1; }
                 return id;
             }
         }
@@ -1632,48 +1949,84 @@ impl TripleGrammar {
         let css = (cls, syn_func, style);
         if let Some(map) = self.lexicon_cls_syn_style.get(&css) {
             if map.contains_key(&candidate) { return candidate; }
-            if let Some(id) = Self::sample_lex_map(&mut self.rng, map, *self.lexicon_cls_syn_style_totals.get(&css).unwrap_or(&0.0), temp, explore) { return id; }
+            if let Some((id, disparou)) = Self::sample_lex_map_diag(&mut self.rng, map, *self.lexicon_cls_syn_style_totals.get(&css).unwrap_or(&0.0), temp, explore, ponderado) {
+                self.diagnostico.explore_t3_tentativas += 1;
+                if disparou { self.diagnostico.explore_t3_disparos += 1; }
+                return id;
+            }
         }
         let cs = (cls, syn_func);
         if let Some(map) = self.lexicon_cls_syn.get(&cs) {
             if map.contains_key(&candidate) { return candidate; }
-            if let Some(id) = Self::sample_lex_map(&mut self.rng, map, *self.lexicon_cls_syn_totals.get(&cs).unwrap_or(&0.0), temp, explore) { return id; }
+            if let Some((id, disparou)) = Self::sample_lex_map_diag(&mut self.rng, map, *self.lexicon_cls_syn_totals.get(&cs).unwrap_or(&0.0), temp, explore, ponderado) {
+                self.diagnostico.explore_t3_tentativas += 1;
+                if disparou { self.diagnostico.explore_t3_disparos += 1; }
+                return id;
+            }
         }
         let cst = (cls, style);
         if let Some(map) = self.lexicon_cls_style.get(&cst) {
             if map.contains_key(&candidate) { return candidate; }
-            if let Some(id) = Self::sample_lex_map(&mut self.rng, map, *self.lexicon_cls_style_totals.get(&cst).unwrap_or(&0.0), temp, explore) { return id; }
+            if let Some((id, disparou)) = Self::sample_lex_map_diag(&mut self.rng, map, *self.lexicon_cls_style_totals.get(&cst).unwrap_or(&0.0), temp, explore, ponderado) {
+                self.diagnostico.explore_t3_tentativas += 1;
+                if disparou { self.diagnostico.explore_t3_disparos += 1; }
+                return id;
+            }
         }
         if let Some(map) = self.lexicon_class.get(&cls) {
             if map.contains_key(&candidate) { return candidate; }
-            if let Some(id) = Self::sample_lex_map(&mut self.rng, map, *self.lexicon_class_totals.get(&cls).unwrap_or(&0.0), temp, explore) { return id; }
+            if let Some((id, disparou)) = Self::sample_lex_map_diag(&mut self.rng, map, *self.lexicon_class_totals.get(&cls).unwrap_or(&0.0), temp, explore, ponderado) {
+                self.diagnostico.explore_t3_tentativas += 1;
+                if disparou { self.diagnostico.explore_t3_disparos += 1; }
+                return id;
+            }
         }
         // Último recurso: devolver o candidato do CUBO
         candidate
     }
 
-    fn sample_lex_map(rng: &mut fastrand::Rng, candidates: &HashMap<u32, f32>, total: f32, temp: f32, explore: f32) -> Option<u32> {
+    fn sample_lex_map_diag(
+        rng: &mut fastrand::Rng,
+        candidates: &HashMap<u32, f32>,
+        total: f32,
+        temp: f32,
+        explore: f32,
+        explore_ponderado: bool,
+    ) -> Option<(u32, bool)> {
         if total < 1.0 { return None; }
         if rng.f32() < explore {
             // Ordena antes de sortear: a ordem de iteração do HashMap é
             // layout-dependente e quebrava a reprodutibilidade por seed.
-            let mut filtered: Vec<u32> = candidates.keys().copied().collect();
-            if filtered.is_empty() { return None; }
-            filtered.sort_unstable();
-            return Some(filtered[rng.usize(0..filtered.len())]);
+            let mut itens: Vec<(u32, f32)> = candidates
+                .iter()
+                .map(|(&id, &count)| (id, count))
+                .filter(|(_, count)| *count > 0.0)
+                .collect();
+            if itens.is_empty() { return None; }
+            itens.sort_unstable_by_key(|&(id, _)| id);
+            if explore_ponderado {
+                let soma: f64 = itens.iter().map(|(_, count)| *count as f64).sum();
+                let mut r = rng.f64() * soma;
+                for &(id, count) in &itens {
+                    r -= count as f64;
+                    if r <= 0.0 { return Some((id, true)); }
+                }
+                return itens.last().map(|x| (x.0, true));
+            }
+            return Some((itens[rng.usize(0..itens.len())].0, true));
         }
-        let mut sum = 0.0f64;
         let mut probs: Vec<(u32, f64)> = Vec::new();
         for (&id, &count) in candidates {
             let w = (count as f64).powf(1.0 / temp as f64);
-            if w > 0.0 { sum += w; probs.push((id, w)); }
+            if w > 0.0 { probs.push((id, w)); }
         }
-        if sum <= 0.0 { return None; }
-        // Mesma razão: varredura cumulativa exige ordem estável.
+        // Mesma razão: varredura cumulativa e soma exigem ordem estável.
         probs.sort_unstable_by_key(|&(id, _)| id);
+        let sum: f64 = probs.iter().map(|(_, w)| *w).sum();
+        if sum <= 0.0 { return None; }
         let mut r = rng.f64() * sum;
-        for &(id, w) in &probs { r -= w; if r <= 0.0 { return Some(id); } }
-        probs.last().map(|x| x.0)
+        for &(id, w) in &probs { r -= w; if r <= 0.0 { return Some((id, false)); } }
+        probs.last().map(|x| (x.0, false))
     }
 
     // ─── Geração (hierárquica top-down) ───
@@ -1683,6 +2036,11 @@ impl TripleGrammar {
         let raw = self.hier.generate(&seed, max_len);
         let mut out = seed.clone();
         for tok in raw.iter().skip(seed.len()) {
+            if self.diagnostico_mecanismo {
+                let syn_history = if out.len() >= 2 { assign_dependencies(&out) } else { out.clone() };
+                let clause_depths = Self::compute_clause_depths(&syn_history);
+                self.registrar_diagnostico_clausula(&syn_history, &clause_depths, Some(tok.lex));
+            }
             let lex = self.restringir_lex(&out, tok.lex);
             let refined = self.refine_token(&out, lex);
             out.push(refined);
@@ -1698,11 +2056,12 @@ impl TripleGrammar {
         if !self.ensure_factored().unwrap_or(false) { return self.generate(seed, max_len); }
         let seed = self.enriquecer_seed(seed);
         let mut out = seed.clone();
-        let temp = self.temperature.max(0.01);
-        let explore = self.exploration_rate;
+        let temp = self.temperatura_cubo();
+        let explore = self.explore_cubo_efetivo();
         for _ in 0..max_len {
             let syn_history = if out.len() >= 2 { assign_dependencies(&out) } else { out.clone() };
             let clause_depths = Self::compute_clause_depths(&syn_history);
+            self.registrar_diagnostico_clausula(&syn_history, &clause_depths, None);
             let lex = match self.factored.as_mut() {
                 Some(f) => f.sample_two_phase(&syn_history, &clause_depths, temp, explore, &mut self.rng, &self.lex_to_class),
                 None => 0,
@@ -1757,7 +2116,7 @@ impl TripleGrammar {
         for _ in 0..max_len {
             let syn_history = if out.len() >= 2 { assign_dependencies(&out) } else { out.clone() };
             let clause_depths = Self::compute_clause_depths(&syn_history);
-            let temp = self.temperature.max(0.01);
+            let temp = self.temperatura_coesao();
 
             // 1. CUBO prediz lex_id. A distribuição crua é montada uma vez:
             // amostrar dela preserva RNG e fronteiras; normalizar depois
@@ -1770,10 +2129,11 @@ impl TripleGrammar {
             let clause_dist = self.hier.clause.dist_raw(&syn_history, &clause_depths, graph, alpha);
             let cubo_lex = self.hier.clause.sample_from_dist(
                 &clause_dist,
-                temp,
-                self.exploration_rate,
+                self.temperatura_cubo(),
+                self.explore_cubo_efetivo(),
                 &mut self.rng,
             );
+            self.registrar_diagnostico_clausula(&syn_history, &clause_depths, Some(cubo_lex));
 
             if cubo_lex == 0 { break; }
 
@@ -4184,5 +4544,139 @@ mod gguf_streaming_tests {
             assert_eq!(cube.lambda, vec![0.5], "n_next={n_next}");
             assert!(cube.lambdas_by_band.is_none(), "n_next={n_next}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mecanismo_optin_tests {
+    use super::*;
+
+    #[test]
+    fn superficie_lex_morph_usa_flexao_amostrada_e_fallback() {
+        let mut g = TripleGrammar::new(3);
+        g.lex_forms = vec![String::new(), "casa".into(), "corre".into()];
+        g.id_morph_form.insert((1, 0), "casa".into());
+        g.id_morph_form.insert((1, 16), "casas".into());
+
+        // Desligado: comportamento histórico, sem contadores.
+        assert_eq!(g.realizar_forma(1, 16), "casa");
+        assert_eq!(g.superficie_acertos, 0);
+        assert_eq!(g.superficie_fallbacks, 0);
+
+        g.realizacao_lex_morph = true;
+        assert_eq!(g.realizar_forma(1, 0), "casa");
+        assert_eq!(g.realizar_forma(1, 16), "casas");
+        assert_eq!(
+            g.realizar_forma(1, 16 | crate::amadeus_m::token7::SUB_MORPH_CONT),
+            "casas",
+            "bit de continuação não faz parte do suporte morph"
+        );
+        assert_eq!(g.realizar_forma(1, 99), "casa", "fallback para lex_forms");
+        assert_eq!(g.superficie_acertos, 3);
+        assert_eq!(g.superficie_fallbacks, 1);
+    }
+
+    #[test]
+    fn mistura_t2_multi_hop_fica_no_suporte() {
+        let mut g = TripleGrammar::new(3);
+        g.mistura_t2_multi_hop = true;
+        g.exploration_rate = 0.0;
+        // Histórico: avô, meio, head. Head aponta para o avô.
+        let gp = Token7::new(10, 8);
+        let meio = Token7::new(11, 0);
+        let head = Token7::new(12, 24).with_syn(-2, 0);
+        let history = vec![gp, meio, head];
+        let gpkey = (8, 0, 0);
+        let headkey = (24, 0, 0);
+        g.agreement.insert(gpkey, HashMap::from([((8, 1), 3.0), ((16, 2), 1.0)]));
+        g.agreement_totals.insert(gpkey, 4.0);
+        g.agreement.insert(headkey, HashMap::from([((24, 3), 1.0), ((32, 4), 3.0)]));
+        g.agreement_totals.insert(headkey, 4.0);
+        let suporte = [(8, 1), (16, 2), (24, 3), (32, 4)];
+        for seed in 0..100u64 {
+            g.rng = fastrand::Rng::with_seed(seed);
+            let valor = g.sample_features_multi_hop(&history, -1, 0, &[]);
+            assert!(suporte.contains(&valor), "seed={seed} valor={valor:?} fora do suporte");
+        }
+    }
+
+    #[test]
+    fn explore_gramatical_ponderado_favorece_contagem() {
+        let candidatos: HashMap<(u16, u16), f32> =
+            HashMap::from([((8, 0), 1000.0), ((16, 0), 1.0)]);
+        let mut rng = fastrand::Rng::with_seed(7);
+        let mut frequente = 0usize;
+        for _ in 0..200 {
+            let (valor, disparou) = TripleGrammar::sample_t2_dist_diag(
+                &mut rng,
+                &candidatos,
+                1001.0,
+                1.0,
+                1.0,
+                true,
+            )
+            .unwrap();
+            assert!(disparou);
+            if valor == (8, 0) { frequente += 1; }
+        }
+        assert!(frequente > 190, "frequente={frequente}");
+    }
+
+    #[test]
+    fn reset_estado_geracao_repete_com_mesma_seed() {
+        let mut g = TripleGrammar::new(3);
+        let toks: Vec<Token7> = (0..80)
+            .map(|i| Token7::new((i % 7 + 1) as u32, 0))
+            .collect();
+        let depths = vec![0u8; toks.len()];
+        g.hier.clause.train(&toks, &depths);
+        for lex in 1..=7u32 {
+            g.lex_to_class.insert(lex, 0);
+            g.graph.insert(lex, lex.wrapping_mul(0x9e3779b9));
+        }
+        g.exploration_rate = 0.0;
+        g.reset_estado_geracao(Some(42));
+        let a = g.generate_with_snn(&toks[..10], 20);
+        // Polui estado volátil entre repetições.
+        g.topic_graph = 0xdeadbeef;
+        g.recent_graphs.push(12345);
+        g.snn_passos = 99;
+        g.reset_estado_geracao(Some(42));
+        let b = g.generate_with_snn(&toks[..10], 20);
+        assert_eq!(a, b);
+        assert_eq!(g.topic_graph, {
+            let mut esperado = TripleGrammar::new(3);
+            esperado.graph = g.graph.clone();
+            esperado.rng = fastrand::Rng::with_seed(42);
+            for t in &toks[..10] {
+                if let Some(&graph) = esperado.graph.get(&t.lex) {
+                    esperado.update_topic(graph);
+                }
+            }
+            // O tópico final também inclui tokens gerados; aqui só
+            // garantimos que o reset não deixou o valor poluído.
+            assert_ne!(g.topic_graph, 0xdeadbeef);
+            g.topic_graph
+        });
+    }
+
+    #[test]
+    fn parametros_por_etapa_tem_padrao_global() {
+        let mut g = TripleGrammar::new(3);
+        g.temperature = 0.7;
+        g.exploration_rate = 0.03;
+        assert_eq!(g.temperatura_cubo(), 0.7);
+        assert_eq!(g.temperatura_t2(), 0.7);
+        assert_eq!(g.temperatura_t3(), 0.7);
+        assert_eq!(g.temperatura_coesao(), 0.7);
+        assert_eq!(g.explore_cubo_efetivo(), 0.03);
+        assert_eq!(g.explore_t2_efetivo(), 0.03);
+        assert_eq!(g.explore_t3_efetivo(), 0.03);
+        assert_eq!(g.explore_snn_efetivo(), 0.03);
+        g.temp_t2 = Some(0.2);
+        g.explore_snn = Some(0.0);
+        assert_eq!(g.temperatura_t2(), 0.2);
+        assert_eq!(g.explore_snn_efetivo(), 0.0);
+        assert_eq!(g.temperatura_cubo(), 0.7);
     }
 }
