@@ -36,9 +36,32 @@ fn encode_cnt(v: f32) -> u16 {
         .clamp(0.0, u16::MAX as f32) as u16
 }
 
+fn decode_cnt_formula(q: u16) -> f32 {
+    (q as f32 / CNT_SCALE).exp_m1()
+}
+
+/// Tabelas geradas em runtime pela mesma fórmula e pela mesma libm do
+/// processo. Isso preserva os bits de `decode_cnt` e da transição de
+/// incremento unitário sem pagar `exp_m1`/`ln_1p` por candidato.
+static DECODE_CNT: std::sync::LazyLock<Box<[f32; 65536]>> = std::sync::LazyLock::new(|| {
+    let mut table = Box::new([0.0f32; 65536]);
+    for (q, value) in table.iter_mut().enumerate() {
+        *value = decode_cnt_formula(q as u16);
+    }
+    table
+});
+
+static NEXT_CNT: std::sync::LazyLock<Box<[u16; 65536]>> = std::sync::LazyLock::new(|| {
+    let mut table = Box::new([0u16; 65536]);
+    for (q, value) in table.iter_mut().enumerate() {
+        *value = encode_cnt(DECODE_CNT[q] + 1.0);
+    }
+    table
+});
+
 #[inline]
 fn decode_cnt(q: u16) -> f32 {
-    (q as f32 / CNT_SCALE).exp_m1()
+    DECODE_CNT[q as usize]
 }
 
 /// Par (lexema, contagem quantizada). `repr(C, packed)` e sem padding:
@@ -199,6 +222,16 @@ impl CtxTable {
         }
     }
 
+    /// Reserva exata para desserialização: índice pela mesma regra de
+    /// `with_capacity`, slots para `n_contexts` e arena para
+    /// `arena_capacity` candidatos, incluindo faixas abandonadas por
+    /// registros duplicados.
+    pub fn with_capacities(n_contexts: usize, arena_capacity: usize) -> Self {
+        let mut table = Self::with_capacity(n_contexts);
+        table.items = Vec::with_capacity(arena_capacity);
+        table
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
         self.slots.len()
@@ -207,6 +240,11 @@ impl CtxTable {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
+    }
+
+    /// Total de candidatos válidos, sem visitar a arena.
+    pub fn candidate_count(&self) -> usize {
+        self.slots.iter().map(|slot| slot.len as usize).sum()
     }
 
     pub fn clear(&mut self) {
@@ -312,7 +350,11 @@ impl CtxTable {
         match self.items[off..off + len].binary_search_by_key(&lex, |c| c.lex) {
             Ok(i) => {
                 let c = &mut self.items[off + i];
-                c.set_count(c.count() + delta);
+                if delta == 1.0 {
+                    c.cnt = NEXT_CNT[c.cnt as usize];
+                } else {
+                    c.set_count(c.count() + delta);
+                }
                 self.slots[s].sum += delta;
             }
             Err(i) => {
@@ -322,7 +364,11 @@ impl CtxTable {
                 let off = self.slots[s].off as usize;
                 let len = self.slots[s].len as usize;
                 self.items.copy_within(off + i..off + len, off + i + 1);
-                self.items[off + i] = Candidate::new(lex, delta);
+                self.items[off + i] = if delta == 1.0 {
+                    Candidate { lex, cnt: NEXT_CNT[0] }
+                } else {
+                    Candidate::new(lex, delta)
+                };
                 self.slots[s].len = len as u32 + 1;
                 self.slots[s].sum += delta;
             }
@@ -375,6 +421,34 @@ impl CtxTable {
         let off = self.items.len();
         self.items.resize(off + cap, Candidate::default());
         self.items[off..off + len].copy_from_slice(items);
+        self.slots[s].off = off as u32;
+        self.slots[s].len = len as u32;
+        self.slots[s].sum = sum;
+    }
+
+    /// Insere um registro escrevendo candidatos direto na arena.
+    ///
+    /// `fill` recebe exatamente `len` posições e deve preenchê-las todas.
+    /// A fatia é ordenada no lugar, como em `insert_record`. Chave duplicada
+    /// sobrescreve o registro anterior e abandona a faixa antiga.
+    pub fn insert_record_with(
+        &mut self,
+        key: CtxKey,
+        sum: f32,
+        len: usize,
+        fill: impl FnOnce(&mut [Candidate]),
+    ) {
+        let s = self.find_or_insert(key);
+        let cap = if len == 0 {
+            0
+        } else {
+            len.max(2).next_power_of_two()
+        };
+        let off = self.items.len();
+        assert!(off + cap < u32::MAX as usize, "arena de candidatos > 4 G");
+        self.items.resize(off + cap, Candidate::default());
+        fill(&mut self.items[off..off + len]);
+        self.items[off..off + len].sort_unstable_by_key(|c| c.lex);
         self.slots[s].off = off as u32;
         self.slots[s].len = len as u32;
         self.slots[s].sum = sum;
@@ -455,4 +529,56 @@ pub fn merge_sorted(dst: &mut Vec<Candidate>, outra: &[Candidate], peso: f32) {
 pub fn key_of(ctx: &[u128]) -> CtxKey {
     use crate::amadeus_m::compact::chave;
     chave(ctx)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabelas_de_contagem_sao_exatas_para_todo_u16() {
+        for q in 0..=u16::MAX {
+            assert_eq!(decode_cnt(q).to_bits(), decode_cnt_formula(q).to_bits());
+            assert_eq!(NEXT_CNT[q as usize], encode_cnt(decode_cnt_formula(q) + 1.0));
+        }
+        assert_eq!(NEXT_CNT[u16::MAX as usize], u16::MAX);
+    }
+
+    #[test]
+    fn incremento_unitario_usa_transicao_exata() {
+        let mut table = CtxTable::new();
+        table.add(42, 7, 1.0);
+        let cnt = table.get(42).unwrap().items[0].cnt;
+        assert_eq!(cnt, NEXT_CNT[0]);
+        for _ in 0..100 {
+            table.add(42, 7, 1.0);
+        }
+        let mut expected = NEXT_CNT[0];
+        for _ in 0..100 {
+            expected = NEXT_CNT[expected as usize];
+        }
+        let cnt = table.get(42).unwrap().items[0].cnt;
+        assert_eq!(cnt, expected);
+        assert_eq!(table.candidate_count(), 1);
+    }
+
+    #[test]
+    fn insert_record_with_ordena_e_sobrescreve_duplicata() {
+        let mut table = CtxTable::with_capacities(2, 8);
+        table.insert_record_with(9, 3.0, 2, |items| {
+            items[0] = Candidate::new(20, 1.0);
+            items[1] = Candidate::new(10, 2.0);
+        });
+        let view = table.get(9).unwrap();
+        assert_eq!(view.items.iter().map(|c| c.lex).collect::<Vec<_>>(), vec![10, 20]);
+        table.insert_record_with(9, 1.0, 1, |items| {
+            items[0] = Candidate::new(30, 1.0);
+        });
+        let view = table.get(9).unwrap();
+        assert_eq!(view.items.len(), 1);
+        let lex = view.items[0].lex;
+        assert_eq!(lex, 30);
+        assert_eq!(table.candidate_count(), 1);
+    }
 }
