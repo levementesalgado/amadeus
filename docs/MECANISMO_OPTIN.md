@@ -35,6 +35,7 @@ Todas desligadas por padrão, salvo valores por etapa quando informados.
 | `--peso-unigrama W` | peso opt-in do unigrama somente no clause, Ordem 1 |
 | `--support-minimo S` | support opt-in somente no clause, Ordem 1 |
 | `--poda-minima C` | poda opt-in somente no clause, Ordem 1 |
+| `--soma-duplicatas-contexto` | soma pending, shards e table da mesma chave clause, Ordem 2 |
 
 Sem flag por etapa, temperatura e explore usam os valores globais atuais.
 A cascata hierárquica interna de `generate` continua com temperatura e
@@ -176,3 +177,14 @@ Peso de unigrama, support mínimo e poda mínima têm desenho, grade,
 critérios e limites em `docs/ORDEM1_VARREDURA_MASSA.md`, com pré-registro
 em `eval/ordem1_pre_registro.json`. Sem flag, o padrão histórico segue
 0,10, 500 e 2. O tratamento alcança somente o clause.
+
+
+## Ordem 2
+
+`--soma-duplicatas-contexto` é opt-in desligada em `gerar` e `chat`.
+Desligada, a consulta clause preserva a semântica histórica de primeiro
+acerto entre shards e sombreamento da `table`. Ligada, a mesma chave soma
+candidatos de `pending`, de todos os shards clause e da `table`, sem trocar
+chave, lambda, support, poda ou padrão. Desenho, critérios e limites ficam
+em `docs/ORDEM2_CHAVE_CONTEXTO.md`, com pré-registro em
+`eval/ordem2_pre_registro.json`.

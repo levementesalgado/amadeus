@@ -50,6 +50,7 @@ struct Cfg {
     explore_t3: Option<f32>,
     explore_snn: Option<f32>,
     parametros_massa: ParametrosMassa,
+    soma_duplicatas_contexto: bool,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
     instruct: Option<String>,
@@ -103,6 +104,7 @@ fn parse_args() -> Cfg {
         explore_t3: None,
         explore_snn: None,
         parametros_massa: ParametrosMassa::default(),
+        soma_duplicatas_contexto: false,
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
     };
@@ -127,6 +129,7 @@ fn parse_args() -> Cfg {
             "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
             "--reset-geracao" => cfg.reset_geracao = true,
             "--hier-shards" => cfg.hier_shards = true,
+            "--soma-duplicatas-contexto" => cfg.soma_duplicatas_contexto = true,
             "--temp-cubo" => cfg.temp_cubo = valor(&args, &mut i, "--temp-cubo").parse().ok(),
             "--temp-t2" => cfg.temp_t2 = valor(&args, &mut i, "--temp-t2").parse().ok(),
             "--temp-t3" => cfg.temp_t3 = valor(&args, &mut i, "--temp-t3").parse().ok(),
@@ -152,6 +155,7 @@ fn parse_args() -> Cfg {
                      \x20     [--temp-cubo T] [--temp-t2 T] [--temp-t3 T] [--temp-coesao T]\n\
                      \x20     [--explore-cubo E] [--explore-t2 E] [--explore-t3 E] [--explore-snn E]\n\
                      \x20     [--peso-unigrama W] [--support-minimo S] [--poda-minima C]\n\
+                     \x20     [--soma-duplicatas-contexto]\n\
                      \x20     [--instruct MODELO]   (híbrido: Ollama responde, AMADEUS dá contexto)"
                 );
                 std::process::exit(0);
@@ -348,6 +352,7 @@ fn main() {
     g.explore_t2 = cfg.explore_t2;
     g.explore_t3 = cfg.explore_t3;
     g.explore_snn = cfg.explore_snn;
+    g.hier.clause.soma_duplicatas_contexto = cfg.soma_duplicatas_contexto;
     if let Err(e) = g.aplicar_parametros_massa(cfg.parametros_massa) {
         eprintln!("parâmetro de massa inválido: {e}");
         std::process::exit(2);

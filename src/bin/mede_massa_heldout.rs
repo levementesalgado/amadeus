@@ -1,4 +1,4 @@
-//! Cache de massa held-out para a Ordem 1.
+//! Cache de massa held-out para as Ordens 1 e 2.
 //!
 //! Lê artigos já selecionados pelo orquestrador, compila somente formas
 //! presentes no inventário persistido do GGUF e grava agregados por token
@@ -10,6 +10,7 @@ use amadeus::amadeus_m::compiler::completar_features;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::syntax::assign_dependencies;
 use amadeus::amadeus_m::token7::{morph_from_class, Token7, CLASS_PONTUACAO};
+use std::collections::HashMap;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use serde_json::json;
 use std::fs::File;
@@ -159,6 +160,17 @@ fn fechar_segmento(
     *segmentos += 1;
     let com_deps = assign_dependencies(segmento);
     let depths = compute_clause_depths(&com_deps);
+    // Mesma fronteira do treino hierárquico: nova cláusula depois de
+    // pontuação com punct 1..4. O segmento held-out é uma frase sem o
+    // terminador final removido pelo split, mas pode conter vírgula,
+    // ponto e vírgula e dois pontos.
+    let mut clause_starts = vec![0usize];
+    for i in 1..com_deps.len() {
+        let prev = &com_deps[i - 1];
+        if prev.morph_class() == CLASS_PONTUACAO && (1..=4).contains(&prev.punct) {
+            clause_starts.push(i);
+        }
+    }
     for i in 1..com_deps.len() {
         let alvo = com_deps[i].lex;
         if alvo == 0 {
@@ -182,15 +194,42 @@ fn fechar_segmento(
                     ordem.candidatos,
                     ordem.total_por_faixa,
                     ordem.mantido_poda_1,
-                    ordem.mantido_poda_2
+                    ordem.mantido_poda_2,
+                    ordem.hit_somado,
+                    ordem.soma_contexto_somado,
+                    ordem.contagem_ouro_somado,
+                    ordem.candidatos_somado,
+                    ordem.total_por_faixa_somado,
+                    ordem.mantido_poda_2_somado,
+                    ordem.fontes,
+                    ordem.fontes_shard,
+                    ordem.primeiro_shard,
+                    ordem.ouro_em_pending,
+                    ordem.ouro_em_primeiro_shard,
+                    ordem.ouro_so_fonte_posterior,
+                    ordem.ouro_so_table,
+                    ordem.table_tem_chave,
+                    ordem.pending_tem_chave
                 ])
             })
             .collect();
+        let clause_start = clause_starts.iter().copied().filter(|&a| a <= i).last().unwrap_or(0);
+        let distancia_fronteira = i - clause_start;
         let registro = json!({
             "tipo": "token",
             "artigo": artigo,
             "faixa_ouro": cache.faixa_ouro,
             "unigrama_ouro": cache.unigrama_ouro,
+            "posicao_segmento": i,
+            "tamanho_segmento": com_deps.len(),
+            "inicio_clausula": clause_start,
+            "distancia_fronteira": distancia_fronteira,
+            "profundidade_alvo": depths.get(i).copied().unwrap_or(0),
+            "profundidade_anterior": depths.get(i - 1).copied().unwrap_or(0),
+            "classe_ouro": com_deps[i].morph_class(),
+            "classe_anterior": com_deps[i - 1].morph_class(),
+            "lex_ouro": alvo,
+            "lex_anterior": com_deps[i - 1].lex,
             "ordens": ordens
         });
         writeln!(out, "{registro}").unwrap();
@@ -243,9 +282,30 @@ fn main() {
         std::process::exit(1);
     });
     let mut out = BufWriter::new(arquivo);
+    let (lex_distintos, hash24_distintos, lex_em_colisao, pares_colisao) = {
+        let mut por_hash: HashMap<u32, Vec<u32>> = HashMap::new();
+        for &lex in grammar.hier.clause.unigram.keys() {
+            let hash24 = (lex ^ (lex >> 16)) & 0xFFFFFF;
+            por_hash.entry(hash24).or_default().push(lex);
+        }
+        let mut em_colisao = 0usize;
+        let mut pares = 0usize;
+        for grupo in por_hash.values() {
+            if grupo.len() > 1 {
+                em_colisao += grupo.len();
+                pares += grupo.len() * (grupo.len() - 1) / 2;
+            }
+        }
+        (
+            grammar.hier.clause.unigram.len(),
+            por_hash.len(),
+            em_colisao,
+            pares,
+        )
+    };
     let metadata = json!({
         "tipo": "metadata",
-        "versao_cache": 1,
+        "versao_cache": 2,
         "modelo": cfg.modelo,
         "shards": cfg.shards,
         "corpus_dir": cfg.corpus_dir.to_string_lossy(),
@@ -262,6 +322,14 @@ fn main() {
         "soma_unigrama": soma_unigrama,
         "lambdas_por_ordem_e_faixa": lambdas,
         "graph_incluido": false,
+        "shards_clause": grammar.hier.clause.shards.as_ref().map(|s| s.len()).unwrap_or(0),
+        "contextos_shard_clause": grammar.hier.clause.shards.as_ref().map(|s| s.total_contexts()).unwrap_or(0),
+        "contextos_table_clause": grammar.hier.clause.table.len(),
+        "contextos_pending_clause": grammar.hier.clause.pending.len(),
+        "lex_distintos_unigrama": lex_distintos,
+        "hash24_distintos": hash24_distintos,
+        "lex_em_colisao_hash24": lex_em_colisao,
+        "pares_colisao_hash24": pares_colisao,
         "oov": "fronteira_de_segmento_sem_criar_id"
     });
     writeln!(out, "{metadata}").unwrap();
