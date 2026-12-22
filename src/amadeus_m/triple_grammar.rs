@@ -425,6 +425,11 @@ pub struct TripleGrammar {
     pub explore_t2: Option<f32>,
     pub explore_t3: Option<f32>,
     pub explore_snn: Option<f32>,
+    /// Parâmetros opt-in da Ordem 1, com escopo somente no cubo clause.
+    /// `None` em cada campo preserva o valor efetivo atual. Sentence,
+    /// paragraph, text e visões fatoradas não recebem o tratamento, para
+    /// a varredura não contaminar cascata nem fatorado.
+    pub parametros_massa: crate::amadeus_m::hypercube::ParametrosMassa,
 }
 
 impl TripleGrammar {
@@ -491,7 +496,21 @@ impl TripleGrammar {
             explore_t2: None,
             explore_t3: None,
             explore_snn: None,
+            parametros_massa: Default::default(),
         }
+    }
+
+    /// Aplica parâmetros opt-in de massa somente ao cubo clause.
+    /// Campos `None` preservam o padrão efetivo atual. O escopo restrito
+    /// é parte do desenho da Ordem 1: sentence, paragraph, text e
+    /// visões fatoradas seguem no padrão, sem contaminação do tratamento.
+    pub fn aplicar_parametros_massa(
+        &mut self,
+        parametros: crate::amadeus_m::hypercube::ParametrosMassa,
+    ) -> Result<(), String> {
+        parametros.validar()?;
+        self.parametros_massa = parametros;
+        self.hier.clause.aplicar_parametros_massa(parametros)
     }
 
     /// Religa os shards dos quatro níveis hierárquicos a partir de um
