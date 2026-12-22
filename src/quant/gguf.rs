@@ -47,8 +47,21 @@ pub struct GgufHeader {
     pub data_offset: u64,
 }
 
+fn remaining(cursor: &Cursor<&[u8]>) -> u64 {
+    (cursor.get_ref().len() as u64).saturating_sub(cursor.position())
+}
+
+fn bounded_capacity(count: u64, min_record_bytes: u64, cursor: &Cursor<&[u8]>) -> usize {
+    let by_bytes = remaining(cursor) / min_record_bytes.max(1);
+    usize::try_from(count.min(by_bytes)).unwrap_or(usize::MAX)
+}
+
 fn read_string(cursor: &mut Cursor<&[u8]>) -> Result<String, String> {
-    let len = cursor.read_u64::<LittleEndian>().map_err(|e| format!("str len: {e}"))? as usize;
+    let len_u64 = cursor.read_u64::<LittleEndian>().map_err(|e| format!("str len: {e}"))?;
+    if len_u64 > remaining(cursor) {
+        return Err(format!("str data: tamanho {len_u64} maior que o restante"));
+    }
+    let len = usize::try_from(len_u64).map_err(|_| "str data: tamanho não cabe em usize".to_string())?;
     let mut buf = vec![0u8; len];
     cursor.read_exact(&mut buf).map_err(|e| format!("str data: {e}"))?;
     String::from_utf8(buf).map_err(|e| format!("utf8: {e}"))
@@ -72,8 +85,8 @@ fn read_typed_value(cursor: &mut Cursor<&[u8]>, ty: u32) -> Result<GgufValue, St
         8 => Ok(GgufValue::String(read_string(cursor)?)),
         9 => {
             let arr_ty = cursor.read_u32::<LittleEndian>().map_err(|e| format!("arr type: {e}"))?;
-            let arr_len = cursor.read_u64::<LittleEndian>().map_err(|e| format!("arr len: {e}"))? as usize;
-            let mut items = Vec::with_capacity(arr_len);
+            let arr_len = cursor.read_u64::<LittleEndian>().map_err(|e| format!("arr len: {e}"))?;
+            let mut items = Vec::with_capacity(bounded_capacity(arr_len, 1, cursor));
             for _ in 0..arr_len {
                 items.push(read_typed_value(cursor, arr_ty)?);
             }
@@ -100,7 +113,7 @@ fn quant_type_from_ggml(raw: u32) -> Result<QuantType, String> {
 fn read_tensor_info(cursor: &mut Cursor<&[u8]>) -> Result<GgufTensorInfo, String> {
     let name = read_string(cursor)?;
     let n_dims = cursor.read_u32::<LittleEndian>().map_err(|e| format!("n_dims: {e}"))?;
-    let mut shape = Vec::with_capacity(n_dims as usize);
+    let mut shape = Vec::with_capacity(bounded_capacity(n_dims as u64, 8, cursor));
     for _ in 0..n_dims {
         shape.push(cursor.read_u64::<LittleEndian>().map_err(|e| format!("shape: {e}"))?);
     }
@@ -247,14 +260,14 @@ pub fn parse_header(data: &[u8]) -> Result<GgufHeader, String> {
         (nt, nk)
     };
 
-    let mut kv_pairs = Vec::with_capacity(n_kv as usize);
+    let mut kv_pairs = Vec::with_capacity(bounded_capacity(n_kv, 13, &cursor));
     for _ in 0..n_kv {
         let key = read_string(&mut cursor)?;
         let value = read_value(&mut cursor)?;
         kv_pairs.push(GgufKv { key, value });
     }
 
-    let mut tensor_infos = Vec::with_capacity(n_tensors as usize);
+    let mut tensor_infos = Vec::with_capacity(bounded_capacity(n_tensors, 24, &cursor));
     for _ in 0..n_tensors {
         tensor_infos.push(read_tensor_info(&mut cursor)?);
     }
@@ -262,4 +275,31 @@ pub fn parse_header(data: &[u8]) -> Result<GgufHeader, String> {
     let data_offset = cursor.position();
 
     Ok(GgufHeader { version, n_tensors, n_kv, kv_pairs, tensor_infos, data_offset })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_recusa_contagens_absurdas_sem_alocar() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
+        data.extend_from_slice(&3u32.to_le_bytes());
+        data.extend_from_slice(&u64::MAX.to_le_bytes());
+        data.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(parse_header(&data).is_err());
+    }
+
+    #[test]
+    fn parser_recusa_string_maior_que_o_arquivo() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
+        data.extend_from_slice(&3u32.to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        data.extend_from_slice(&1u64.to_le_bytes());
+        data.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(parse_header(&data).is_err());
+    }
 }
