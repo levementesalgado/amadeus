@@ -77,6 +77,12 @@ def teste_parse_e_metricas() -> None:
     assert metricas["continuacao"].startswith("e chega")
     assert metricas["taxa_numero"] > 0
     assert metricas["frases"] == 1
+    truncado = ordem1.metricas_geracao(
+        "a fotossíntese nas plantas",
+        "A fotossíntese nas plant chega ao mar.",
+    )
+    assert truncado["continuacao"].startswith("chega")
+    assert truncado["eco_prompt"] == 0.0
 
 
 def teste_recusa_cego_e_prompts() -> None:

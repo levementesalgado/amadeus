@@ -483,6 +483,13 @@ def continuacao_sem_prompt(prompt: str, texto: str) -> str:
     if texto.lower().startswith(prompt.lower()):
         resto = texto[len(prompt):]
         return resto.lstrip(" \t\r\n.,;:!?")
+    # A superficie da semente pode truncar a ultima forma, por exemplo
+    # plantas virando plant. Nesse caso, remove o mesmo numero de
+    # palavras do prompt para a continuacao nao incluir a semente.
+    quantidade = len(palavras(prompt))
+    ocorrencias = list(re.finditer(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:[-'][A-Za-zÀ-ÖØ-öø-ÿ]+)?|\d+(?:[.,]\d+)?", texto))
+    if quantidade and len(ocorrencias) > quantidade:
+        return texto[ocorrencias[quantidade - 1].end():].lstrip(" \t\r\n.,;:!?")
     return texto
 
 
@@ -777,6 +784,28 @@ def comando_gerar(args: argparse.Namespace) -> int:
     return 0 if resumo["falhas"] == 0 else 1
 
 
+def comando_resumir_geracao(args: argparse.Namespace) -> int:
+    recusar_cego(args.entrada, args.saida_jsonl, args.resumo_json)
+    registros = []
+    for linha in args.entrada.read_text(encoding="utf-8").splitlines():
+        if not linha.strip():
+            continue
+        registro = json.loads(linha)
+        registro.update(metricas_geracao(registro["prompt"], registro["texto"]))
+        registros.append(registro)
+    args.saida_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    with args.saida_jsonl.open("w", encoding="utf-8") as saida:
+        for registro in registros:
+            saida.write(json.dumps(registro, ensure_ascii=False, sort_keys=True) + "\n")
+    resumo = resumir_geracao(registros)
+    resumo["trabalhadores"] = registros[0].get("trabalhadores", 1) if registros else 1
+    resumo["metricas_recalculadas_do_bruto"] = True
+    args.resumo_json.parent.mkdir(parents=True, exist_ok=True)
+    args.resumo_json.write_text(json.dumps(resumo, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps({"celulas": resumo["celulas"], "falhas": resumo["falhas"]}, sort_keys=True))
+    return 0 if resumo["falhas"] == 0 else 1
+
+
 def comando_equivalencia(args: argparse.Namespace) -> int:
     recusar_cego(args.bin, args.bin_base, args.modelo, args.saida_json)
     pre = carregar_pre_registro()
@@ -890,6 +919,12 @@ def main() -> int:
     p.add_argument("--retomar", action="store_true")
     p.add_argument("--trabalhadores", type=int, default=1)
     p.set_defaults(func=comando_gerar)
+
+    p = sub.add_parser("resumir-geracao")
+    p.add_argument("--entrada", type=Path, required=True)
+    p.add_argument("--saida-jsonl", type=Path, required=True)
+    p.add_argument("--resumo-json", type=Path, required=True)
+    p.set_defaults(func=comando_resumir_geracao)
 
     p = sub.add_parser("equivalencia")
     p.add_argument("--bin", type=Path, required=True)
