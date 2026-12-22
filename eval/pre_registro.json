@@ -1,0 +1,101 @@
+{
+  "base_codigo": "bbdc1d99783447f53d804eb7c8312fd922ee3c90",
+  "candidatas_primarias": [
+    "snn_ctx_1_0",
+    "snn_fatorado"
+  ],
+  "comparacoes_primarias": [
+    [
+      "snn_ctx_1_0",
+      "snn_pura"
+    ],
+    [
+      "snn_fatorado",
+      "snn_pura"
+    ]
+  ],
+  "condicao_secundaria": [
+    "cascata_sem_snn"
+  ],
+  "desenho_automatico": {
+    "prompts_novos_teste": 96,
+    "seeds_por_prompt": 6,
+    "textos_longos": {
+      "prompts": 48,
+      "seeds_por_prompt": 4,
+      "tokens": 240
+    },
+    "tokens": 60
+  },
+  "desenho_humano_confirmatorio": {
+    "blocos_por_modelo": 48,
+    "condicoes_por_bloco": [
+      "snn_pura",
+      "snn_ctx_1_0",
+      "snn_fatorado"
+    ],
+    "textos_total": 288
+  },
+  "estado": "pre_registrado_antes_do_julgamento_cego",
+  "estatistica": {
+    "bootstrap": "pareado agrupado por prompt ou artigo",
+    "exploracao": "Benjamini-Hochberg rotulado",
+    "intervalo": 0.95,
+    "multiplicidade_primaria": "Holm",
+    "reamostragens_minimas": 10000
+  },
+  "falhas": "texto vazio, truncado, markup ou falha de geracao permanece no denominador; seed ruim nao e substituida",
+  "guia_atencao_cego": {
+    "analise_por_condicao": "somente depois das notas congeladas com hash registrado",
+    "campos_recusados": [
+      "condicao",
+      "modelo",
+      "modo",
+      "seed",
+      "tratamento"
+    ],
+    "entrada_permitida": [
+      "id",
+      "prompt",
+      "texto"
+    ],
+    "ordem_relatorio": "id somente, sem ranking por qualidade ou metrica",
+    "relatorio": [
+      "analise_geral_observavel",
+      "padroes_e_coocorrencias",
+      "relatorio_especifico_por_id",
+      "perguntas_de_foco"
+    ],
+    "uso": "antes e durante as notas para calibrar atencao, reduzir exaustao e registrar incerteza"
+  },
+  "modelos": [
+    "v11_regenerado",
+    "v12_regenerado"
+  ],
+  "referencia": "snn_pura",
+  "regra_trocar_padrao": {
+    "direcao": "positiva em v11 e v12",
+    "generalizacao": "melhora em heldout, pares minimos ou prompts novos sem dano relevante",
+    "humano_minimo_pontos": 0.3,
+    "nao_dano_maximo_pontos": 0.15,
+    "operacao": "determinismo, latencia, memoria e fora do tema dentro do orcamento"
+  },
+  "seeds": {
+    "derivacao": "sha256(seed_mestre, conjunto, prompt_id, repeticao) truncado para u64; registrar seed efetiva por celula",
+    "mestre": 20261222
+  },
+  "travas": [
+    "nao abrir chave cega antes do julgamento",
+    "nao ajustar hiperparametro com amostras cegas",
+    "nao selecionar prompt por favorecer condicao observada",
+    "empate ou discordancia material mantem padrao ou gera decisao por modelo",
+    "guia de atencao nao revela condicao, modelo, modo, seed nem ranking"
+  ],
+  "unidade_inferencia": {
+    "geracao_automatica": "prompt",
+    "heldout": "artigo",
+    "humano": "bloco prompt e seed",
+    "pares_minimos": "item e familia"
+  },
+  "versao": 1
+}
