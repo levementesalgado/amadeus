@@ -32,6 +32,9 @@ Todas desligadas por padrão, salvo valores por etapa quando informados.
 | `--explore-t2 E` | explore da concordância T2 |
 | `--explore-t3 E` | explore da seleção lexical T3 |
 | `--explore-snn E` | explore da classe SNN |
+| `--peso-unigrama W` | peso opt-in do unigrama somente no clause, Ordem 1 |
+| `--support-minimo S` | support opt-in somente no clause, Ordem 1 |
+| `--poda-minima C` | poda opt-in somente no clause, Ordem 1 |
 
 Sem flag por etapa, temperatura e explore usam os valores globais atuais.
 A cascata hierárquica interna de `generate` continua com temperatura e
@@ -165,3 +168,11 @@ a base tinha nondeterminismo intermitente nesses modos, então igualdade
 perfeita contra uma execução única da base não é prova completa. O
 critério forte é branch repetida em processos separados com hash único e
 modos não fatorados iguais à base.
+
+
+## Ordem 1
+
+Peso de unigrama, support mínimo e poda mínima têm desenho, grade,
+critérios e limites em `docs/ORDEM1_VARREDURA_MASSA.md`, com pré-registro
+em `eval/ordem1_pre_registro.json`. Sem flag, o padrão histórico segue
+0,10, 500 e 2. O tratamento alcança somente o clause.

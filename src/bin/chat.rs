@@ -15,6 +15,7 @@ use amadeus::amadeus_m::compiler::guess_class;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::syntax::assign_dependencies;
 use amadeus::amadeus_m::token7::{morph_from_class, Token7};
+use amadeus::amadeus_m::hypercube::ParametrosMassa;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::io::{BufRead, IsTerminal, Write};
 use std::time::Instant;
@@ -48,6 +49,7 @@ struct Cfg {
     explore_t2: Option<f32>,
     explore_t3: Option<f32>,
     explore_snn: Option<f32>,
+    parametros_massa: ParametrosMassa,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
     instruct: Option<String>,
@@ -61,6 +63,13 @@ fn valor(args: &[String], i: &mut usize, nome: &str) -> String {
     *i += 1;
     args.get(*i).cloned().unwrap_or_else(|| {
         eprintln!("falta valor para {nome}");
+        std::process::exit(2);
+    })
+}
+
+fn parse_parametro(nome: &str, texto: &str) -> f32 {
+    texto.parse::<f32>().unwrap_or_else(|_| {
+        eprintln!("valor inválido para {nome}: {texto}");
         std::process::exit(2);
     })
 }
@@ -93,6 +102,7 @@ fn parse_args() -> Cfg {
         explore_t2: None,
         explore_t3: None,
         explore_snn: None,
+        parametros_massa: ParametrosMassa::default(),
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
     };
@@ -125,6 +135,9 @@ fn parse_args() -> Cfg {
             "--explore-t2" => cfg.explore_t2 = valor(&args, &mut i, "--explore-t2").parse().ok(),
             "--explore-t3" => cfg.explore_t3 = valor(&args, &mut i, "--explore-t3").parse().ok(),
             "--explore-snn" => cfg.explore_snn = valor(&args, &mut i, "--explore-snn").parse().ok(),
+            "--peso-unigrama" => cfg.parametros_massa.unigram_weight = Some(parse_parametro("--peso-unigrama", &valor(&args, &mut i, "--peso-unigrama"))),
+            "--support-minimo" => cfg.parametros_massa.min_support = Some(parse_parametro("--support-minimo", &valor(&args, &mut i, "--support-minimo"))),
+            "--poda-minima" => cfg.parametros_massa.min_cand_count = Some(parse_parametro("--poda-minima", &valor(&args, &mut i, "--poda-minima"))),
             "--instruct" => cfg.instruct = Some(valor(&args, &mut i, "--instruct")),
             "--sem-snn" => cfg.sem_snn = true,
             "--dois-fases" => cfg.dois_fases = true,
@@ -138,6 +151,7 @@ fn parse_args() -> Cfg {
                      \x20     [--reset-geracao] [--hier-shards]\n\
                      \x20     [--temp-cubo T] [--temp-t2 T] [--temp-t3 T] [--temp-coesao T]\n\
                      \x20     [--explore-cubo E] [--explore-t2 E] [--explore-t3 E] [--explore-snn E]\n\
+                     \x20     [--peso-unigrama W] [--support-minimo S] [--poda-minima C]\n\
                      \x20     [--instruct MODELO]   (híbrido: Ollama responde, AMADEUS dá contexto)"
                 );
                 std::process::exit(0);
@@ -148,6 +162,10 @@ fn parse_args() -> Cfg {
             }
         }
         i += 1;
+    }
+    if let Err(e) = cfg.parametros_massa.validar() {
+        eprintln!("parâmetro de massa inválido: {e}");
+        std::process::exit(2);
     }
     cfg
 }
@@ -330,6 +348,10 @@ fn main() {
     g.explore_t2 = cfg.explore_t2;
     g.explore_t3 = cfg.explore_t3;
     g.explore_snn = cfg.explore_snn;
+    if let Err(e) = g.aplicar_parametros_massa(cfg.parametros_massa) {
+        eprintln!("parâmetro de massa inválido: {e}");
+        std::process::exit(2);
+    }
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
     println!(
