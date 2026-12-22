@@ -47,6 +47,32 @@ O pacote contém somente `id`, `prompt` e `texto`. A chave liga `id` a modelo,
 modo e seed e só deve ser aberta depois do julgamento. Guardar SHA-256 dos
 dois arquivos no relatório.
 
+## Guia de atenção antes das notas
+
+Antes de pontuar, gerar o guia de atenção somente do pacote cego:
+
+```bash
+python3 tools/guia_atencao_cego.py pacote-cego.jsonl \
+  --saida-md guia-atencao-cego.md \
+  --saida-json guia-atencao-cego.json
+```
+
+O guia traz análise geral de características observáveis, padrões e
+coocorrências, e relatório específico por id com pontos de atenção e
+perguntas de foco. Ele usa somente `id`, `prompt` e `texto`, recusa campos
+que revelem condição, não ranqueia amostras e não sugere nota. A ordem do
+relatório específico é por id, não por qualidade.
+
+Uso recomendado: ler a análise geral para calibrar o olhar, julgar em
+blocos curtos com pausa, olhar cada texto inteiro antes dos pontos de
+atenção do id, registrar incerteza e marcações de quebra grave, referência
+ambígua, palavra inventada, despejo de corpus, loop e factualidade
+suspeita, e fazer segunda passagem só nas amostras incertas ou com quebra
+grave, ainda sem abrir a chave.
+
+Análise completa por condição, modelo, modo e seed só depois das notas
+congeladas com hash registrado.
+
 ## Julgamento
 
 Para cada amostra, pontuar de 1 a 5, sem consultar a chave:
