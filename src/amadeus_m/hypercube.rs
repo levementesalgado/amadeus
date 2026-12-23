@@ -233,6 +233,10 @@ pub struct HyperCube {
     /// `0.9` corta a cauda de candidatos raros antes de amostrar. Só geração
     /// e só via `sample_lex_modulated`; não afeta PPL.
     pub top_p: f32,
+    /// Ordem 2 opt-in: soma duplicatas da mesma chave entre pending,
+    /// todos os shards e table. Desligado preserva primeiro acerto
+    /// histórico. Só deve ser ligado no cubo clause pelos binários.
+    pub soma_duplicatas_contexto: bool,
 }
 
 /// Diagnóstico de massa da distribuição crua do CUBO, antes da
@@ -273,6 +277,23 @@ pub struct OrdemMassaCache {
     pub total_por_faixa: [f64; 3],
     pub mantido_poda_1: [f64; 3],
     pub mantido_poda_2: [f64; 3],
+    /// Agregados contrafactuais somando todas as fontes da mesma chave.
+    pub hit_somado: bool,
+    pub soma_contexto_somado: f64,
+    pub contagem_ouro_somado: f64,
+    pub candidatos_somado: usize,
+    pub total_por_faixa_somado: [f64; 3],
+    pub mantido_poda_2_somado: [f64; 3],
+    /// Fontes com a chave: pending, shards e table.
+    pub fontes: usize,
+    pub fontes_shard: usize,
+    pub primeiro_shard: Option<usize>,
+    pub ouro_em_pending: bool,
+    pub ouro_em_primeiro_shard: bool,
+    pub ouro_so_fonte_posterior: bool,
+    pub ouro_so_table: bool,
+    pub table_tem_chave: bool,
+    pub pending_tem_chave: bool,
 }
 
 /// Cache de um token ouro para a varredura da Ordem 1.
@@ -330,6 +351,7 @@ impl HyperCube {
             dim_mask: DIM_ALL,
             kn_discount: std::env::var("AMADEUS_KN_DISCOUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             top_p: 0.0,
+            soma_duplicatas_contexto: false,
             freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
         }
     }
@@ -410,6 +432,10 @@ impl HyperCube {
                         )
                     })
                     .collect();
+                // Cache sempre fotografa baseline histórico e contrafactual
+                // somado, mesmo se a flag de geração estiver ligada.
+                let soma_ligada = self.soma_duplicatas_contexto;
+                self.soma_duplicatas_contexto = false;
                 let snapshot: Option<(f32, Vec<(u32, f32)>)> =
                     self.lookup_ctx(&ctx).and_then(|view| {
                         if view.sum > 0.0 {
@@ -439,6 +465,69 @@ impl HyperCube {
                         }
                         if lex == target {
                             ordem.contagem_ouro = count;
+                        }
+                    }
+                }
+                self.soma_duplicatas_contexto = soma_ligada;
+
+                // Fontes da mesma chave, para medir sombreamento C4.
+                let chave_ctx = chave(&ctx);
+                let mut merged: HashMap<u32, f64> = HashMap::new();
+                type FonteChave = (String, Option<usize>, Vec<(u32, f32)>);
+                let mut fontes: Vec<FonteChave> = Vec::new();
+                if let Some(view) = self.pending.get(chave_ctx) {
+                    fontes.push(("pending".into(), None, view.items.iter().map(|c| (c.lex, c.count())).collect()));
+                }
+                if let Some(store) = self.shards.as_mut() {
+                    for (indice, items, _sum) in store.fontes_chave(chave_ctx) {
+                        fontes.push(("shard".into(), Some(indice), items.iter().map(|c| (c.lex, c.count())).collect()));
+                    }
+                }
+                if let Some(view) = self.table.get(chave_ctx) {
+                    fontes.push(("table".into(), None, view.items.iter().map(|c| (c.lex, c.count())).collect()));
+                }
+                ordem.fontes = fontes.len();
+                ordem.fontes_shard = fontes.iter().filter(|f| f.0 == "shard").count();
+                ordem.primeiro_shard = fontes.iter().find(|f| f.0 == "shard").and_then(|f| f.1);
+                ordem.pending_tem_chave = fontes.iter().any(|f| f.0 == "pending");
+                ordem.table_tem_chave = fontes.iter().any(|f| f.0 == "table");
+                let mut ouro_fontes: Vec<String> = Vec::new();
+                for (tipo, indice, items) in &fontes {
+                    let mut tem_ouro = false;
+                    for &(lex, count) in items {
+                        *merged.entry(lex).or_insert(0.0) += count as f64;
+                        if lex == target { tem_ouro = true; }
+                    }
+                    if tem_ouro {
+                        ouro_fontes.push(match indice { Some(i) => format!("shard:{i}"), None => tipo.clone() });
+                    }
+                }
+                ordem.ouro_em_pending = ouro_fontes.iter().any(|f| f == "pending");
+                ordem.ouro_em_primeiro_shard = match ordem.primeiro_shard {
+                    Some(i) => ouro_fontes.iter().any(|f| f == &format!("shard:{i}")),
+                    None => false,
+                };
+                ordem.ouro_so_table = ouro_fontes.len() == 1 && ouro_fontes[0] == "table";
+                ordem.ouro_so_fonte_posterior = ordem.contagem_ouro == 0.0
+                    && merged.get(&target).copied().unwrap_or(0.0) > 0.0;
+                if !merged.is_empty() {
+                    ordem.hit_somado = true;
+                    ordem.candidatos_somado = merged.len();
+                    let mut pares: Vec<(u32, f64)> = merged.into_iter().collect();
+                    pares.sort_unstable_by_key(|&(lex, _)| lex);
+                    for (lex, count_bruto) in pares {
+                        // A geração opt-in mescla em Candidate, que
+                        // requantiza a contagem. O cache precisa da mesma
+                        // contagem efetiva para poda 2 não divergir.
+                        let count = Candidate::new(lex, count_bruto as f32).count() as f64;
+                        ordem.soma_contexto_somado += count;
+                        let faixa = Self::band_of(self.unigram.get(&lex).copied().unwrap_or(0.0));
+                        ordem.total_por_faixa_somado[faixa] += count;
+                        if count >= 2.0 {
+                            ordem.mantido_poda_2_somado[faixa] += count;
+                        }
+                        if lex == target {
+                            ordem.contagem_ouro_somado = count;
                         }
                     }
                 }
@@ -654,6 +743,35 @@ impl HyperCube {
             }
         }
         let k = chave(ctx);
+
+        if self.soma_duplicatas_contexto {
+            let mut scratch = std::mem::take(&mut self.scratch);
+            scratch.clear();
+            let mut found = false;
+            if let Some(view) = self.pending.get(k) {
+                scratch.extend_from_slice(view.items);
+                found = true;
+            }
+            if let Some(store) = self.shards.as_mut() {
+                for (_indice, items, _sum) in store.fontes_chave(k) {
+                    merge_sorted(&mut scratch, &items, 1.0);
+                    found = true;
+                }
+            }
+            if let Some(view) = self.table.get(k) {
+                let items: Vec<Candidate> = view.items.to_vec();
+                merge_sorted(&mut scratch, &items, 1.0);
+                found = true;
+            }
+            if !found {
+                self.scratch = scratch;
+                return None;
+            }
+            let sum = scratch.iter().map(|c| c.count()).sum();
+            self.scratch = scratch;
+            if contar { self.registrar_hit(n); }
+            return Some(CandsView { items: &self.scratch, sum });
+        }
 
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
@@ -1743,5 +1861,67 @@ mod tests_otimizacao {
         assert!(diag.suporte > 0);
         assert_eq!(diag.candidato_no_suporte, Some(true));
         assert!(diag.prob_candidato.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn soma_duplicatas_opt_in_soma_shards_e_table_sem_mudar_padrao() {
+        let dir = std::env::temp_dir().join(format!(
+            "amadeus-ordem2-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctx = [pack8d_masked(&Token7::new(10, 0), 0, DIM_ALL)];
+        let key = chave(&ctx);
+
+        let mut primeiro = CtxTable::new();
+        primeiro.add(key, 20, 2.0);
+        let mut segundo = CtxTable::new();
+        segundo.add(key, 30, 3.0);
+        segundo.add(key, 20, 1.0);
+
+        let mut cube = HyperCube::new(1);
+        cube.enable_spill(&dir).unwrap();
+        {
+            let store = cube.shards.as_mut().unwrap();
+            store.flush(&primeiro, 100.0).unwrap();
+            store.flush(&segundo, 100.0).unwrap();
+        }
+        cube.table.add(key, 40, 4.0);
+        cube.unigram.insert(20, 10.0);
+        cube.unigram.insert(30, 10.0);
+        cube.unigram.insert(40, 10.0);
+        cube.total_lex = 100.0;
+
+        let historico = cube.lookup_ctx(&ctx).unwrap();
+        assert_eq!(historico.items.len(), 1);
+        assert_eq!(historico.get(20).unwrap().round(), 2.0);
+        assert!(historico.get(30).is_none());
+
+        let cache = cube.cache_massa_token(&[Token7::new(10, 0)], &[0], 30, 30.0);
+        let ordem = &cache.ordens[0];
+        assert!(ordem.hit);
+        assert_eq!(ordem.contagem_ouro, 0.0);
+        assert!(ordem.hit_somado);
+        assert_eq!(ordem.fontes, 3);
+        assert_eq!(ordem.fontes_shard, 2);
+        assert_eq!(ordem.primeiro_shard, Some(0));
+        assert!(ordem.ouro_so_fonte_posterior);
+        assert_eq!(ordem.candidatos_somado, 3);
+        assert!((ordem.contagem_ouro_somado - 3.0).abs() < 0.01);
+        assert!((ordem.soma_contexto_somado - 10.0).abs() < 0.01);
+
+        cube.soma_duplicatas_contexto = true;
+        let somado = cube.lookup_ctx(&ctx).unwrap();
+        assert_eq!(somado.items.len(), 3);
+        assert!((somado.get(20).unwrap() - 3.0).abs() < 0.01);
+        assert!((somado.get(30).unwrap() - 3.0).abs() < 0.01);
+        assert!((somado.get(40).unwrap() - 4.0).abs() < 0.01);
+        assert!((somado.sum - 10.0).abs() < 0.01);
+
+        drop(cube);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
