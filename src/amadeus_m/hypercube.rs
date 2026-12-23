@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use crate::amadeus_m::compact::{chave, CtxKey, FxHashMap};
 use crate::amadeus_m::ctx_table::{merge_sorted, Candidate, CandsView, CtxTable};
-use crate::amadeus_m::token7::Token7;
+use crate::amadeus_m::token7::{Token7, CLASS_PONTUACAO};
 
 // ─── 8D packing: cada token de histórico → u128 ───
 //
@@ -237,6 +237,9 @@ pub struct HyperCube {
     /// todos os shards e table. Desligado preserva primeiro acerto
     /// histórico. Só deve ser ligado no cubo clause pelos binários.
     pub soma_duplicatas_contexto: bool,
+    /// Ordem 3 opt-in: ignora ordens cujo contexto atravessa fronteira de
+    /// cláusula. Desligado preserva histórico. Só deve ser ligado no clause.
+    pub trunca_fronteira_clausula: bool,
 }
 
 /// Diagnóstico de massa da distribuição crua do CUBO, antes da
@@ -284,6 +287,9 @@ pub struct OrdemMassaCache {
     pub candidatos_somado: usize,
     pub total_por_faixa_somado: [f64; 3],
     pub mantido_poda_2_somado: [f64; 3],
+    /// Mantidos por limiar [0, 0.5, 0.9999, 2] e faixa, cache v3.
+    pub mantidos_limiares: [[f64; 3]; 4],
+    pub mantidos_limiares_somado: [[f64; 3]; 4],
     /// Fontes com a chave: pending, shards e table.
     pub fontes: usize,
     pub fontes_shard: usize,
@@ -352,6 +358,7 @@ impl HyperCube {
             kn_discount: std::env::var("AMADEUS_KN_DISCOUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             top_p: 0.0,
             soma_duplicatas_contexto: false,
+            trunca_fronteira_clausula: false,
             freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
         }
     }
@@ -463,6 +470,11 @@ impl HyperCube {
                         if count >= 2.0 {
                             ordem.mantido_poda_2[faixa] += count;
                         }
+                        for (indice_limiar, limiar) in [0.0, 0.5, 0.9999, 2.0].into_iter().enumerate() {
+                            if count >= limiar {
+                                ordem.mantidos_limiares[indice_limiar][faixa] += count;
+                            }
+                        }
                         if lex == target {
                             ordem.contagem_ouro = count;
                         }
@@ -525,6 +537,11 @@ impl HyperCube {
                         ordem.total_por_faixa_somado[faixa] += count;
                         if count >= 2.0 {
                             ordem.mantido_poda_2_somado[faixa] += count;
+                        }
+                        for (indice_limiar, limiar) in [0.0, 0.5, 0.9999, 2.0].into_iter().enumerate() {
+                            if count >= limiar {
+                                ordem.mantidos_limiares_somado[indice_limiar][faixa] += count;
+                            }
                         }
                         if lex == target {
                             ordem.contagem_ouro_somado = count;
@@ -1034,6 +1051,31 @@ impl HyperCube {
     /// Lambda para a ordem `n` (0-based) e a faixa do alvo. Sem banda,
     /// cai no vetor global.
     #[inline]
+    /// Ordem 3 opt-in: escala lambdas por grupo de ordem e renormaliza
+    /// cada vetor, global e por faixa. Escalas 1,1,1 preservam valores.
+    pub fn aplicar_escala_lambda(&mut self, ordem1: f32, ordem2: f32, ordens3a9: f32) -> Result<(), String> {
+        for v in [ordem1, ordem2, ordens3a9] {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("escala de lambda inválida: {v}"));
+            }
+        }
+        let escala = |n: usize| if n == 0 { ordem1 } else if n == 1 { ordem2 } else { ordens3a9 };
+        let renormalizar = |vetor: &mut Vec<f32>| {
+            for (n, valor) in vetor.iter_mut().enumerate() {
+                *valor *= escala(n);
+            }
+            let soma: f32 = vetor.iter().sum();
+            if soma > 0.0 {
+                for valor in vetor.iter_mut() { *valor /= soma; }
+            }
+        };
+        renormalizar(&mut self.lambda);
+        if let Some(bands) = &mut self.lambdas_by_band {
+            for vetor in bands.iter_mut() { renormalizar(vetor); }
+        }
+        Ok(())
+    }
+
     fn lambda_for(&self, n: usize, target_lex: u32) -> f32 {
         if let Some(bands) = &self.lambdas_by_band {
             let cnt = self.unigram.get(&target_lex).copied().unwrap_or(0.0);
@@ -1140,6 +1182,19 @@ impl HyperCube {
     /// Probabilidade sem construir a distribuição inteira: só o alvo e o
     /// denominador. Equivalente a `prob_lex` com graph=None, mas O(ordens)
     /// em vez de O(vocabulário) por token.
+    fn ordem_maxima_fronteira(&self, history: &[Token7]) -> usize {
+        if !self.trunca_fronteira_clausula {
+            return self.order.min(history.len());
+        }
+        let mut distancia = history.len();
+        for (i, token) in history.iter().enumerate() {
+            if token.morph_class() == CLASS_PONTUACAO && (1..=4).contains(&token.punct) {
+                distancia = history.len() - (i + 1);
+            }
+        }
+        self.order.min(distancia)
+    }
+
     pub fn prob_lex_fast_with_sum(&mut self, history: &[Token7], clause_depths: &[u8], target: u32, sum_unigram: f32) -> f64 {
         let mask = self.dim_mask;
         let min_cand = self.min_cand_count;
@@ -1150,7 +1205,7 @@ impl HyperCube {
         let mut numerator = 0.0f64;
         let mut denom = 0.0f64;
 
-        let max_n = self.order.min(history.len());
+        let max_n = self.ordem_maxima_fronteira(history);
         for n in 1..=max_n {
             let ctx: Vec<u128> = (history.len() - n..history.len())
                 .map(|j| pack8d_masked(&history[j], clause_depths.get(j).copied().unwrap_or(0), mask))
@@ -1253,7 +1308,7 @@ impl HyperCube {
         let kn_disc = self.kn_discount;
         let kn_discs = self.kn_discounts; // cópia antes do loop
 
-        let max_n = self.order.min(history.len());
+        let max_n = self.ordem_maxima_fronteira(history);
         for n in 1..=max_n {
             let ctx: Vec<u128> = (history.len() - n..history.len())
                 .map(|j| pack8d_masked(&history[j], clause_depths.get(j).copied().unwrap_or(0), mask))
@@ -1923,5 +1978,22 @@ mod tests_otimizacao {
 
         drop(cube);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn trunca_fronteira_opt_in_e_cache_limiares() {
+        let mut cube = HyperCube::new(3);
+        cube.unigram.insert(10, 10.0);
+        cube.unigram.insert(20, 10.0);
+        cube.unigram.insert(30, 10.0);
+        cube.total_lex = 30.0;
+        let mut pont = Token7::new(0, CLASS_PONTUACAO as u16);
+        pont.punct = 2;
+        let history = [Token7::new(10, 0), pont, Token7::new(20, 0)];
+        assert_eq!(cube.ordem_maxima_fronteira(&history), 3);
+        cube.trunca_fronteira_clausula = true;
+        assert_eq!(cube.ordem_maxima_fronteira(&history), 1);
+        let cache = cube.cache_massa_token(&history, &[0, 0, 0], 30, 30.0);
+        assert_eq!(cache.ordens.len(), 3);
     }
 }
