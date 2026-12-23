@@ -1,9 +1,9 @@
 # Instrumento de mecanismo e realização opt-in
 
-Estado: implementado depois da análise de onde atacar a coerência, antes do
-julgamento cego de Mateus. Nenhuma flag nova muda o padrão científico.
-Nenhuma amostra cega foi usada para ajustar hiperparâmetro. A chave e a
-auditoria aberta não foram abertas.
+Estado: implementado depois da análise de onde atacar a coerência. A
+superfície corrigida da Ordem 6 foi promovida a padrão de emissão em
+`gerar` e `chat` por decisão de Mateus em 2026-12-23; ver
+`docs/PROMOCAO_SUPERFICIE.md`. As demais flags seguem opt-in.
 
 ## Objetivo
 
@@ -14,12 +14,15 @@ multi-hop e religação opt-in de shards hierárquicos.
 
 ## Flags em gerar e chat
 
-Todas desligadas por padrão, salvo valores por etapa quando informados.
+Todas desligadas por padrão, salvo superfície corrigida e valores por
+etapa quando informados.
 
 | Flag | Efeito quando ligada ou informada |
 |---|---|
 | `--diagnostico-mecanismo` | registra massa clause por ordem, unigrama, GRAPH, poda relativa, entropia, suporte, candidato no suporte e explore por etapa |
-| `--superficie-lex-morph` | emite forma do par exato lex e morph quando existe; senão fallback para `lex_forms[lex]` |
+| `--superficie-lex-morph` | volta à superfície atual da Ordem 6: par exato ou fallback para `lex_forms[lex]` |
+| `--superficie-lex-morph-corrigida` | superfície corrigida explícita, padrão de emissão |
+| `--sem-superficie-corrigida`, `--emissao-historica` | revertem para emissão histórica `lex_forms[lex]` |
 | `--explore-gramatical-ponderado` | explore de T2 e T3 amostra por contagem, não uniforme entre chaves |
 | `--mistura-t2-multi-hop` | mistura distribuições do avô e do head no T2, sem média de bitfield |
 | `--reset-geracao` | reseta estado volátil e RNG por repetição no gerar e por turno no chat |
@@ -74,7 +77,8 @@ amostragem direta fatorada. Contadores não consomem RNG.
 
 ## Realização por lex e morph
 
-Desligada, a emissão continua `lex_forms[lex]`.
+Com reversão histórica, a emissão continua `lex_forms[lex]`. Sem flag,
+a emissão padrão é a superfície corrigida da Ordem 6.
 
 Ligada, `TripleGrammar::realizar_forma` procura o par exato lex e morph
 em `id_morph_form`, ignorando só o bit de continuação subword. Acerto

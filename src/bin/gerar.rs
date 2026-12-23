@@ -29,7 +29,10 @@
 //!                   exige `--sem-snn`, senão é ignorado com aviso
 //! - `--verboso`     imprime os ids/morph por token
 //! - `--diagnostico-mecanismo` massa, entropia, suporte e explore opt-in
-//! - `--superficie-lex-morph` realiza forma pelo par lex e morph
+//! - superfície lex/morph corrigida é o padrão de emissão;
+//!   `--superficie-lex-morph` volta à superfície atual sem reparo e
+//!   `--sem-superficie-corrigida` ou `--emissao-historica` revertem
+//!   para `lex_forms[lex]`
 //! - `--explore-gramatical-ponderado` explore T2/T3 por contagem
 //! - `--mistura-t2-multi-hop` mistura distribuições no T2 multi-hop
 //! - `--reset-geracao` reseta estado e RNG por repetição
@@ -49,6 +52,7 @@ use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
 use amadeus::amadeus_m::syntax::assign_dependencies;
 use amadeus::amadeus_m::token7::{Token7, morph_from_class, SUB_MORPH_CONT};
 use amadeus::amadeus_m::clause_config::OpcoesClause;
+use amadeus::amadeus_m::surface_config::OpcoesSuperficie;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -81,8 +85,7 @@ struct Cfg {
     /// Decodificação restrita ao suporte de ordem 2 (`--restrito`).
     restrito: bool,
     diagnostico_mecanismo: bool,
-    superficie_lex_morph: bool,
-    superficie_corrigida: bool,
+    superficie: OpcoesSuperficie,
     explore_gramatical_ponderado: bool,
     mistura_t2_multi_hop: bool,
     reset_geracao: bool,
@@ -122,6 +125,7 @@ fn uso() -> ! {
          \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
          \x20      --continuar  --top-p P  --ctx W  --snn-fatorado  --restrito  --verboso\n\
          \x20      --diagnostico-mecanismo  --superficie-lex-morph[-corrigida]\n\
+         \x20      --sem-superficie-corrigida  --emissao-historica\n\
          \x20      --explore-gramatical-ponderado  --mistura-t2-multi-hop\n\
          \x20      --reset-geracao  --hier-shards\n\
          \x20      --temp-cubo T  --temp-t2 T  --temp-t3 T  --temp-coesao T\n\
@@ -166,8 +170,7 @@ fn parse_args() -> Cfg {
         snn_fatorado: false,
         restrito: false,
         diagnostico_mecanismo: false,
-        superficie_lex_morph: false,
-        superficie_corrigida: false,
+        superficie: OpcoesSuperficie::default(),
         explore_gramatical_ponderado: false,
         mistura_t2_multi_hop: false,
         reset_geracao: false,
@@ -208,8 +211,9 @@ fn parse_args() -> Cfg {
             "--snn-fatorado" => cfg.snn_fatorado = true,
             "--restrito" => cfg.restrito = true,
             "--diagnostico-mecanismo" => cfg.diagnostico_mecanismo = true,
-            "--superficie-lex-morph" => cfg.superficie_lex_morph = true,
-            "--superficie-lex-morph-corrigida" => { cfg.superficie_lex_morph = true; cfg.superficie_corrigida = true; }
+            "--superficie-lex-morph" => cfg.superficie.ligar_atual(),
+            "--superficie-lex-morph-corrigida" => cfg.superficie.ligar_corrigida(),
+            "--sem-superficie-corrigida" | "--emissao-historica" => cfg.superficie.reverter_historica(),
             "--explore-gramatical-ponderado" => cfg.explore_gramatical_ponderado = true,
             "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
             "--reset-geracao" => cfg.reset_geracao = true,
@@ -674,8 +678,8 @@ fn main() {
     g.snn_factored = cfg.snn_fatorado;
     g.restrito = cfg.restrito;
     g.diagnostico_mecanismo = cfg.diagnostico_mecanismo;
-    g.realizacao_lex_morph = cfg.superficie_lex_morph;
-    g.superficie_corrigida = cfg.superficie_corrigida;
+    g.realizacao_lex_morph = cfg.superficie.lex_morph;
+    g.superficie_corrigida = cfg.superficie.corrigida;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
     g.temp_cubo = cfg.temp_cubo;
@@ -909,7 +913,7 @@ fn main() {
         total,
         tokens as f64 / total.max(1e-9)
     );
-    if cfg.superficie_lex_morph {
+    if cfg.superficie.lex_morph {
         let total_superficie = g.superficie_acertos + g.superficie_fallbacks + g.superficie_reparos;
         println!(
             "▸ superfície lex+morph: acertos {}/{} ({:.1}%) | fallbacks {} | reparos {}",
@@ -951,6 +955,7 @@ fn main() {
             }
         );
         println!("▸ {}", cfg.clause.diagnostico(&g.hier.clause));
+        println!("▸ {}", cfg.superficie.diagnostico());
         println!(
             "▸ explore por etapa: cubo={}/{} t2={}/{} t3={}/{} snn={}/{} fatorado={}/{}",
             g.hier.clause.explore_disparos,
