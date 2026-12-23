@@ -2014,6 +2014,23 @@ mod tests_otimizacao {
         assert!(diag.prob_candidato.unwrap() > 0.0);
     }
 
+
+    #[test]
+    fn ordem10_relaxar_mascara_so_na_consulta_nao_casa_chave_treinada() {
+        let toks = vec![Token7::new(10, 7), Token7::new(20, 3), Token7::new(10, 9), Token7::new(20, 3)];
+        let depths = vec![0u8; toks.len()];
+        let mut cube = HyperCube::new(1).with_dim_mask(DIM_LEX | DIM_MORPH | DIM_PUNCT);
+        cube.train(&toks, &depths);
+        assert!(!cube.candidatos_exatos(&toks[..1], &depths[..1]).is_empty());
+        cube.dim_mask = DIM_LEX | DIM_PUNCT;
+        assert!(cube.candidatos_exatos(&toks[..1], &depths[..1]).is_empty(),
+            "chave persistida hasheada nao generaliza zerando campo so na consulta");
+        let mut relaxado = HyperCube::new(1).with_dim_mask(DIM_LEX | DIM_PUNCT);
+        relaxado.train(&toks, &depths);
+        assert!(!relaxado.candidatos_exatos(&toks[..1], &depths[..1]).is_empty(),
+            "visao relaxada exige reconstruir contextos");
+    }
+
     #[test]
     fn soma_duplicatas_opt_in_soma_shards_e_table_sem_mudar_padrao() {
         let dir = std::env::temp_dir().join(format!(

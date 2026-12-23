@@ -58,6 +58,9 @@ struct Cfg {
     coerencia_entidades: bool,
     coerencia_feixe_curto: bool,
     coerencia_estado_entidades: bool,
+    representacao_clause_inteira: bool,
+    representacao_entidade_inteira: bool,
+    representacao_mistura_fatorado: bool,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
     instruct: Option<String>,
@@ -117,6 +120,9 @@ fn parse_args() -> Cfg {
         coerencia_entidades: false,
         coerencia_feixe_curto: false,
         coerencia_estado_entidades: false,
+        representacao_clause_inteira: false,
+        representacao_entidade_inteira: false,
+        representacao_mistura_fatorado: false,
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
     };
@@ -151,6 +157,9 @@ fn parse_args() -> Cfg {
             "--coerencia-entidades" => cfg.coerencia_entidades = true,
             "--coerencia-feixe-curto" => cfg.coerencia_feixe_curto = true,
             "--coerencia-estado-entidades" => cfg.coerencia_estado_entidades = true,
+            "--representacao-clause-inteira" => cfg.representacao_clause_inteira = true,
+            "--representacao-entidade-inteira" => cfg.representacao_entidade_inteira = true,
+            "--representacao-mistura-fatorado" => cfg.representacao_mistura_fatorado = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
             "--trunca-fronteira-clausula" => cfg.clause.ligar_truncamento(),
@@ -398,6 +407,9 @@ fn main() {
     g.coerencia_entidades = cfg.coerencia_entidades;
     g.coerencia_feixe_curto = cfg.coerencia_feixe_curto;
     g.coerencia_estado_entidades = cfg.coerencia_estado_entidades;
+    g.representacao_clause_inteira = cfg.representacao_clause_inteira;
+    g.representacao_entidade_inteira = cfg.representacao_entidade_inteira;
+    g.representacao_mistura_fatorado = cfg.representacao_mistura_fatorado;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
     g.temp_cubo = cfg.temp_cubo;

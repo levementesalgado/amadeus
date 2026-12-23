@@ -459,6 +459,15 @@ pub struct TripleGrammar {
     /// Ordem 9, opt-in: estado de entidades do prompt com bônus no
     /// feixe curto. Sem feixe, liga o feixe só com bônus.
     pub coerencia_estado_entidades: bool,
+    /// Ordem 10, opt-in: amostra o lexema final da distribuição clause
+    /// inteira, sem truncar top-k. Controle da troca da escolha coesa.
+    pub representacao_clause_inteira: bool,
+    /// Ordem 10, opt-in: bônus exp(1.5) para lexema do prompt na
+    /// distribuição inteira, sem truncar top-k.
+    pub representacao_entidade_inteira: bool,
+    /// Ordem 10, opt-in: mistura aritmética clause+fatorado no suporte
+    /// inteiro. Sem fatorado utilizável, cai para clause inteira.
+    pub representacao_mistura_fatorado: bool,
     /// Lexemas do prompt para o bônus de entidades. Definido pelo
     /// chamador a partir da semente compilada.
     pub coerencia_prompt_lex: HashSet<u32>,
@@ -548,6 +557,9 @@ impl TripleGrammar {
             coerencia_entidades: false,
             coerencia_feixe_curto: false,
             coerencia_estado_entidades: false,
+            representacao_clause_inteira: false,
+            representacao_entidade_inteira: false,
+            representacao_mistura_fatorado: false,
             coerencia_prompt_lex: HashSet::new(),
             coerencia_prompt_tem_numero: false,
             coerencia_prompt_pede_numero: false,
@@ -2386,6 +2398,66 @@ impl TripleGrammar {
         Some(cand[cand.len() - 1].1)
     }
 
+
+    /// Ordem 10: amostragem no suporte inteiro. Clause normalizada,
+    /// mistura 0.5 clause + 0.5 fatorado quando ligada, bônus de
+    /// entidade exp(1.5) fora dos últimos 4 gerados quando ligado.
+    /// Portão de dígito vale. Sem truncar top-k e sem argmax.
+    fn representacao_escolha(
+        &mut self,
+        clause_dist: &HashMap<u32, f32>,
+        history: &[Token7],
+        clause_depths: &[u8],
+        out: &[Token7],
+        seed_len: usize,
+    ) -> Option<u32> {
+        let mut pesos: HashMap<u32, f64> = HashMap::new();
+        let soma_clause: f64 = clause_dist.values().map(|&v| v as f64).filter(|v| *v > 0.0).sum();
+        if soma_clause <= 0.0 { return None; }
+        let peso_clause = if self.representacao_mistura_fatorado { 0.5 } else { 1.0 };
+        for (&lex, &prob) in clause_dist {
+            if lex != 0 && prob > 0.0 {
+                *pesos.entry(lex).or_insert(0.0) += peso_clause * prob as f64 / soma_clause;
+            }
+        }
+        if self.representacao_mistura_fatorado && self.ensure_factored().unwrap_or(false) {
+            if let Some(f) = self.factored.as_mut() {
+                let dist_f = f.lex_dist(history, clause_depths);
+                let soma_f: f64 = dist_f.values().map(|&v| v as f64).filter(|v| *v > 0.0).sum();
+                if soma_f > 0.0 {
+                    for (&lex, &prob) in &dist_f {
+                        if lex != 0 && prob > 0.0 {
+                            *pesos.entry(lex).or_insert(0.0) += 0.5 * prob as f64 / soma_f;
+                        }
+                    }
+                }
+            }
+        }
+        let gerados: Vec<u32> = out.iter().skip(seed_len).map(|t| t.lex).collect();
+        let ultimos4 = &gerados[gerados.len().saturating_sub(4)..];
+        let portao_digito = self.portao_digito_ativo();
+        let bloqueados: HashSet<u32> = if portao_digito {
+            pesos.keys().copied().filter(|&lex| self.lex_com_digito(lex)).collect()
+        } else { HashSet::new() };
+        let mut cand: Vec<(u32, f64)> = pesos.into_iter()
+            .filter(|(lex, peso)| *peso > 0.0 && !bloqueados.contains(lex))
+            .map(|(lex, peso)| {
+                let bonus = if self.representacao_entidade_inteira
+                    && self.coerencia_prompt_lex.contains(&lex)
+                    && !ultimos4.contains(&lex) { 1.5f64.exp() } else { 1.0 };
+                (lex, peso * bonus)
+            }).collect();
+        cand.sort_unstable_by_key(|&(lex, _)| lex);
+        let total: f64 = cand.iter().map(|&(_, peso)| peso).sum();
+        if total <= 0.0 || cand.is_empty() { return None; }
+        let mut r = self.rng.f64() * total;
+        for &(lex, peso) in &cand {
+            r -= peso;
+            if r <= 0.0 { return Some(lex); }
+        }
+        cand.last().map(|&(lex, _)| lex)
+    }
+
     /// Geração usando SNN + coesão semântica
     pub fn generate_with_snn(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
         if self.snn.is_none() {
@@ -2448,6 +2520,12 @@ impl TripleGrammar {
             // clause do passo, antes de ela ser consumida pelo contexto.
             // A amostragem atual roda igual e consome o mesmo RNG; a
             // intervenção só substitui o lexema final.
+            let representacao_escolha = if self.representacao_clause_inteira
+                || self.representacao_entidade_inteira
+                || self.representacao_mistura_fatorado
+            {
+                self.representacao_escolha(&clause_dist, &syn_history, &clause_depths, &out, seed_len)
+            } else { None };
             let feixe_escolha = if self.coerencia_feixe_curto || self.coerencia_estado_entidades {
                 self.coerencia_feixe_escolha(&clause_dist, &out, seed_len)
             } else { None };
@@ -2481,7 +2559,13 @@ impl TripleGrammar {
                 self.sample_lex_full(refined.morph, refined.syn_func, refined.style, refined.morph_class(), cubo_lex)
             };
             let mut final_lex = self.restringir_lex(&syn_history, final_lex);
-            if let Some(escolha) = feixe_escolha {
+            if let Some(escolha) = representacao_escolha {
+                if self.coerencia_prompt_lex.contains(&escolha) {
+                    self.coerencia_entidades_escolhidas += 1;
+                }
+                final_lex = escolha;
+                self.coerencia_reranqueios += 1;
+            } else if let Some(escolha) = feixe_escolha {
                 if self.coerencia_estado_entidades && self.coerencia_prompt_lex.contains(&escolha) {
                     self.coerencia_entidades_escolhidas += 1;
                 }
