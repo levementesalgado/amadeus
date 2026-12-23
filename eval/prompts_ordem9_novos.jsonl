@@ -1,0 +1,12 @@
+{"conjunto":"ordem9_novo","entidades":["maré","lua","costa"],"estrato":"enciclopedico","id":"o9-01","prompt":"a maré sobe e desce por causa da lua na costa","versao":1}
+{"conjunto":"ordem9_novo","entidades":["abelhas","flores","pólen"],"estrato":"enciclopedico","id":"o9-02","prompt":"as abelhas levam pólen de flor em flor","versao":1}
+{"conjunto":"ordem9_novo","entidades":["compilador","código","máquina"],"estrato":"tecnico","id":"o9-03","prompt":"o compilador traduz código fonte para a máquina","versao":1}
+{"conjunto":"ordem9_novo","entidades":["cache","memória","acesso"],"estrato":"tecnico","id":"o9-04","prompt":"o cache guarda dados para acelerar o acesso à memória","versao":1}
+{"conjunto":"ordem9_novo","entidades":["menina","ponte","rio"],"estrato":"narrativo","id":"o9-05","prompt":"a menina atravessou a ponte sobre o rio ao amanhecer","versao":1}
+{"conjunto":"ordem9_novo","entidades":["velho","jardim","sementes"],"estrato":"narrativo","id":"o9-06","prompt":"o velho plantou sementes no jardim depois da chuva","versao":1}
+{"conjunto":"ordem9_novo","entidades":["viagem","trem"],"estrato":"dialogo","id":"o9-07","prompt":"você prefere viajar de trem ou de ônibus","versao":1}
+{"conjunto":"ordem9_novo","entidades":["bolo","receita"],"estrato":"dialogo","id":"o9-08","prompt":"me conta como você faz esse bolo de cenoura","versao":1}
+{"conjunto":"ordem9_novo","entidades":["gelo","calor","água"],"estrato":"explicativo_causal","id":"o9-09","prompt":"o gelo derrete porque o calor aumenta a energia da água","versao":1}
+{"conjunto":"ordem9_novo","entidades":["trânsito","chuva","ruas"],"estrato":"explicativo_causal","id":"o9-10","prompt":"o trânsito piora quando a chuva alaga as ruas","versao":1}
+{"conjunto":"ordem9_novo","entidades":["professora","aluno","exercício"],"estrato":"referencial","id":"o9-11","prompt":"a professora corrigiu o exercício e o aluno agradeceu","versao":1}
+{"conjunto":"ordem9_novo","entidades":["cachorro","carteiro","portão"],"estrato":"referencial","id":"o9-12","prompt":"o cachorro latiu para o carteiro atrás do portão","versao":1}
