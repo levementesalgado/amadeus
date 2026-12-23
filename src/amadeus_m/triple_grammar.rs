@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use crate::amadeus_m::token7::Token7;
 use crate::amadeus_m::syntax::assign_dependencies;
@@ -438,6 +438,23 @@ pub struct TripleGrammar {
     /// paragraph, text e visões fatoradas não recebem o tratamento, para
     /// a varredura não contaminar cascata nem fatorado.
     pub parametros_massa: crate::amadeus_m::hypercube::ParametrosMassa,
+    /// Ordem 7, opt-in desligado: reranqueio determinístico do lexema
+    /// final pela distribuição clause, com penalidade de repetição.
+    pub coerencia_reranqueio: bool,
+    /// Ordem 7, opt-in desligado: portão de número em inferência,
+    /// ativo só quando o prompt não contém número.
+    pub coerencia_portao_numero: bool,
+    /// Ordem 7, opt-in desligado: bônus para lexemas do prompt no
+    /// reranqueio. Sem reranqueio não tem efeito, por desenho.
+    pub coerencia_entidades: bool,
+    /// Lexemas do prompt para o bônus de entidades. Definido pelo
+    /// chamador a partir da semente compilada.
+    pub coerencia_prompt_lex: HashSet<u32>,
+    /// Prompt contém forma numérica: desarma o portão de número.
+    pub coerencia_prompt_tem_numero: bool,
+    pub coerencia_reranqueios: u64,
+    pub coerencia_numeros_bloqueados: u64,
+    pub coerencia_entidades_escolhidas: u64,
 }
 
 impl TripleGrammar {
@@ -508,6 +525,14 @@ impl TripleGrammar {
             explore_t3: None,
             explore_snn: None,
             parametros_massa: Default::default(),
+            coerencia_reranqueio: false,
+            coerencia_portao_numero: false,
+            coerencia_entidades: false,
+            coerencia_prompt_lex: HashSet::new(),
+            coerencia_prompt_tem_numero: false,
+            coerencia_reranqueios: 0,
+            coerencia_numeros_bloqueados: 0,
+            coerencia_entidades_escolhidas: 0,
         }
     }
 
@@ -572,6 +597,9 @@ impl TripleGrammar {
         self.superficie_acertos = 0;
         self.superficie_fallbacks = 0;
         self.superficie_reparos = 0;
+        self.coerencia_reranqueios = 0;
+        self.coerencia_numeros_bloqueados = 0;
+        self.coerencia_entidades_escolhidas = 0;
         if let Some(net) = self.snn.as_mut() {
             net.reset();
         }
@@ -2148,6 +2176,73 @@ impl TripleGrammar {
         None
     }
 
+    /// Forma numérica de superfície: dígitos com separador decimal
+    /// opcional. Usado pelo portão de número da Ordem 7.
+    pub fn forma_numerica(forma: &str) -> bool {
+        let f = forma.trim();
+        !f.is_empty()
+            && f.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+            && f.chars().any(|c| c.is_ascii_digit())
+    }
+
+    fn lex_numerico(&self, lex: u32) -> bool {
+        self.lex_forms
+            .get(lex as usize)
+            .map(|f| Self::forma_numerica(f))
+            .unwrap_or(false)
+    }
+
+    /// Escolha pontuada da Ordem 7 sobre a distribuição clause do
+    /// passo. Determinística, sem RNG. Devolve também se a escolha
+    /// foi lexema do prompt com bônus aplicado.
+    fn coerencia_escolha(
+        &self,
+        dist: &HashMap<u32, f32>,
+        out: &[Token7],
+        seed_len: usize,
+    ) -> Option<(u32, bool)> {
+        let gerados: Vec<u32> = out.iter().skip(seed_len).map(|t| t.lex).collect();
+        let ultimos = |n: usize| -> &[u32] {
+            let ini = gerados.len().saturating_sub(n);
+            &gerados[ini..]
+        };
+        let portao = self.coerencia_portao_numero && !self.coerencia_prompt_tem_numero;
+        let mut melhor: Option<(f64, u32, bool)> = None;
+        for (&lex, &prob) in dist {
+            if lex == 0 || !(prob > 0.0) {
+                continue;
+            }
+            if portao && self.lex_numerico(lex) {
+                continue;
+            }
+            let mut score = (prob as f64).ln();
+            if self.coerencia_reranqueio {
+                if ultimos(6).contains(&lex) {
+                    score -= 3.0;
+                } else if ultimos(20).contains(&lex) {
+                    score -= 1.5;
+                }
+            }
+            let mut bonus = false;
+            if self.coerencia_reranqueio
+                && self.coerencia_entidades
+                && self.coerencia_prompt_lex.contains(&lex)
+                && !ultimos(4).contains(&lex)
+            {
+                score += 1.0;
+                bonus = true;
+            }
+            let troca = match melhor {
+                None => true,
+                Some((bs, blex, _)) => score > bs || (score == bs && lex < blex),
+            };
+            if troca {
+                melhor = Some((score, lex, bonus));
+            }
+        }
+        melhor.map(|(_, lex, bonus)| (lex, bonus))
+    }
+
     /// Geração usando SNN + coesão semântica
     pub fn generate_with_snn(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
         if self.snn.is_none() {
@@ -2155,6 +2250,7 @@ impl TripleGrammar {
         }
 
         let seed = self.enriquecer_seed(seed);
+        let seed_len = seed.len();
         let mut out = seed.clone();
 
         // Inicializar tópico
@@ -2205,6 +2301,17 @@ impl TripleGrammar {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0.0)
             };
+            // Ordem 7: escolha pontuada calculada sobre a distribuição
+            // clause do passo, antes de ela ser consumida pelo contexto.
+            // A amostragem atual roda igual e consome o mesmo RNG; a
+            // intervenção só substitui o lexema final.
+            let coerencia_escolha = if self.coerencia_reranqueio
+                || (self.coerencia_portao_numero && !self.coerencia_prompt_tem_numero)
+            {
+                self.coerencia_escolha(&clause_dist, &out, seed_len)
+            } else {
+                None
+            };
             let cohesive_lex = if let Some((p_ctx, w)) =
                 self.snn_context_dist(&syn_history, &clause_depths, ctx_weight, clause_dist)
             {
@@ -2226,7 +2333,24 @@ impl TripleGrammar {
                 // Fallback: grammar morfológica
                 self.sample_lex_full(refined.morph, refined.syn_func, refined.style, refined.morph_class(), cubo_lex)
             };
-            let final_lex = self.restringir_lex(&syn_history, final_lex);
+            let mut final_lex = self.restringir_lex(&syn_history, final_lex);
+            if self.coerencia_reranqueio {
+                if let Some((escolha, bonus)) = coerencia_escolha {
+                    final_lex = escolha;
+                    self.coerencia_reranqueios += 1;
+                    if bonus {
+                        self.coerencia_entidades_escolhidas += 1;
+                    }
+                }
+            } else if self.coerencia_portao_numero
+                && !self.coerencia_prompt_tem_numero
+                && self.lex_numerico(final_lex)
+            {
+                if let Some((escolha, _)) = coerencia_escolha {
+                    final_lex = escolha;
+                    self.coerencia_numeros_bloqueados += 1;
+                }
+            }
 
             self.snn_passos += 1;
             if final_lex == cubo_lex {
@@ -4719,6 +4843,45 @@ mod mecanismo_optin_tests {
             if valor == (8, 0) { frequente += 1; }
         }
         assert!(frequente > 190, "frequente={frequente}");
+    }
+
+    #[test]
+    fn coerencia_escolha_portao_entidade_e_repeticao() {
+        let mut g = TripleGrammar::new(3);
+        g.lex_forms = vec![".".into(), "casa".into(), "2024".into(), "rio".into(), "cidade".into()];
+        let dist: HashMap<u32, f32> =
+            HashMap::from([(0, 0.9), (1, 0.05), (2, 0.50), (3, 0.04), (4, 0.03)]);
+        let seed = vec![Token7::new(3, 0)];
+        // Sem flags: maior log p fora o lex 0.
+        assert_eq!(g.coerencia_escolha(&dist, &seed, 1), Some((2, false)));
+        // Portão sem número no prompt: número sai do suporte.
+        g.coerencia_portao_numero = true;
+        assert_eq!(g.coerencia_escolha(&dist, &seed, 1), Some((1, false)));
+        // Prompt com número desarma o portão.
+        g.coerencia_prompt_tem_numero = true;
+        assert_eq!(g.coerencia_escolha(&dist, &seed, 1), Some((2, false)));
+        g.coerencia_prompt_tem_numero = false;
+        // Reranqueio penaliza repetição recente de "casa".
+        g.coerencia_reranqueio = true;
+        let out = vec![Token7::new(3, 0), Token7::new(1, 0)];
+        assert_eq!(g.coerencia_escolha(&dist, &out, 1), Some((3, false)));
+        // Bônus de entidade do prompt escolhe "rio" com bônus marcado,
+        // desde que ele não esteja nos últimos 4 gerados.
+        g.coerencia_entidades = true;
+        g.coerencia_prompt_lex.insert(3);
+        let out2 = vec![
+            Token7::new(3, 0),
+            Token7::new(4, 0),
+            Token7::new(4, 0),
+            Token7::new(4, 0),
+            Token7::new(4, 0),
+            Token7::new(4, 0),
+        ];
+        assert_eq!(g.coerencia_escolha(&dist, &out2, 1), Some((3, true)));
+        assert!(TripleGrammar::forma_numerica("2024"));
+        assert!(TripleGrammar::forma_numerica("3,14"));
+        assert!(!TripleGrammar::forma_numerica("casa"));
+        assert!(!TripleGrammar::forma_numerica("."));
     }
 
     #[test]
