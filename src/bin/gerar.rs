@@ -37,7 +37,9 @@
 //! - `--temp-cubo`, `--temp-t2`, `--temp-t3`, `--temp-coesao`
 //! - `--explore-cubo`, `--explore-t2`, `--explore-t3`, `--explore-snn`
 //! - `--peso-unigrama`, `--support-minimo`, `--poda-minima` Ordem 1 opt-in
-//! - `--soma-duplicatas-contexto` Ordem 2 opt-in, soma fontes clause
+//! - soma de fontes e truncamento de fronteira clause são o padrão;
+//!   `--sem-soma-duplicatas-contexto`, `--sem-trunca-fronteira-clausula`
+//!   e `--legado-clause` revertem para o comportamento histórico
 
 use amadeus::amadeus_m::compiler::guess_class;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
