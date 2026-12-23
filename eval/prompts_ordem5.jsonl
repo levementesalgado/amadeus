@@ -1,0 +1,24 @@
+{"conjunto": "ordem5", "entidades": ["gravidade", "planetas", "órbita"], "estrato": "enciclopedico", "id": "o5-01", "prompt": "a gravidade mantém os planetas em órbita", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["cerrado", "árvores", "gramíneas"], "estrato": "enciclopedico", "id": "o5-02", "prompt": "o cerrado abriga árvores retorcidas e gramíneas", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["Revolução Francesa", "política"], "estrato": "enciclopedico", "id": "o5-03", "prompt": "a Revolução Francesa mudou a política europeia", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["vulcões", "ilhas", "oceano"], "estrato": "enciclopedico", "id": "o5-04", "prompt": "os vulcões formam ilhas no oceano", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["sistema operacional", "processos", "memória"], "estrato": "tecnico", "id": "o5-05", "prompt": "o sistema operacional gerencia processos e memória", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["rede neural", "padrões", "dados"], "estrato": "tecnico", "id": "o5-06", "prompt": "uma rede neural aprende padrões dos dados", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["banco de dados", "registros", "tabelas"], "estrato": "tecnico", "id": "o5-07", "prompt": "o banco de dados guarda registros em tabelas", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["protocolo", "mensagens", "pacotes"], "estrato": "tecnico", "id": "o5-08", "prompt": "o protocolo de rede divide mensagens em pacotes", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["Clara", "carta", "livro"], "estrato": "narrativo", "id": "o5-09", "prompt": "Clara guardou a carta dentro do livro", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["pescador", "porto", "tempestade"], "estrato": "narrativo", "id": "o5-10", "prompt": "o pescador voltou ao porto antes da tempestade", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["Tomás", "feira", "laranjas", "flores"], "estrato": "narrativo", "id": "o5-11", "prompt": "na feira, Tomás comprou laranjas e flores", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["biblioteca", "chuva"], "estrato": "narrativo", "id": "o5-12", "prompt": "a biblioteca fechou quando a chuva começou", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["ideia"], "estrato": "dialogo", "id": "o5-13", "prompt": "você consegue resumir essa ideia para mim", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["céu", "vermelho", "tarde"], "estrato": "dialogo", "id": "o5-14", "prompt": "por que o céu fica vermelho no fim da tarde", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["presente", "irmã"], "estrato": "dialogo", "id": "o5-15", "prompt": "me ajuda a escolher um presente para minha irmã", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["férias"], "estrato": "dialogo", "id": "o5-16", "prompt": "o que você fez durante as férias", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["plantas", "água"], "estrato": "explicativo_causal", "id": "o5-17", "prompt": "as plantas crescem menos quando falta água", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["preço", "oferta"], "estrato": "explicativo_causal", "id": "o5-18", "prompt": "o preço sobe quando a oferta diminui", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["solo", "nutrientes", "colheitas"], "estrato": "explicativo_causal", "id": "o5-19", "prompt": "o solo perde nutrientes depois de muitas colheitas", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["cidade", "rios"], "estrato": "explicativo_causal", "id": "o5-20", "prompt": "a cidade alaga porque os rios transbordam", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["médica", "paciente", "tratamento"], "estrato": "referencial", "id": "o5-21", "prompt": "a médica examinou a paciente e ela explicou o tratamento", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["escritor", "manuscrito", "editor"], "estrato": "referencial", "id": "o5-22", "prompt": "o escritor enviou o manuscrito ao editor e ele respondeu", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["Maria", "Joana", "mapa", "trilha"], "estrato": "referencial", "id": "o5-23", "prompt": "Maria deu o mapa a Joana porque ela conhecia a trilha", "versao": 1}
+{"conjunto": "ordem5", "entidades": ["gato", "passarinho"], "estrato": "referencial", "id": "o5-24", "prompt": "o gato viu o passarinho e ele voou", "versao": 1}
