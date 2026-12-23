@@ -501,9 +501,7 @@ impl HyperCube {
                 let mut merged: HashMap<u32, f64> = HashMap::new();
                 type FonteChave = (String, Option<usize>, Vec<(u32, f32)>);
                 let mut fontes: Vec<FonteChave> = Vec::new();
-                if !self.clause_consolidado()
-                    && let Some(view) = self.pending.get(chave_ctx)
-                {
+                if let Some(view) = self.pending.get(chave_ctx) {
                     fontes.push(("pending".into(), None, view.items.iter().map(|c| (c.lex, c.count())).collect()));
                 }
                 if let Some(store) = self.shards.as_mut() {
@@ -684,8 +682,15 @@ impl HyperCube {
     pub fn load_shards(&mut self, dir: impl AsRef<std::path::Path>) -> std::io::Result<usize> {
         let dir = dir.as_ref();
         let manifesto = crate::amadeus_m::shard::ler_manifesto_consolidado(dir)?;
+        if manifesto.is_some() && !self.pending.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "anexar consolidado com pending não vazio é ambíguo; pending de consolidado é só aprendizado pós-carga",
+            ));
+        }
         let store = crate::amadeus_m::shard::ShardStore::open_dir(dir)?;
         if let Some(manifesto) = &manifesto {
+            manifesto.validar_diretorio(dir)?;
             manifesto.validar_store(&store)?;
         }
         let n = store.total_contexts();
@@ -718,8 +723,15 @@ impl HyperCube {
         } else {
             None
         };
+        if manifesto.is_some() && !self.pending.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "anexar consolidado com pending não vazio é ambíguo; pending de consolidado é só aprendizado pós-carga",
+            ));
+        }
         let store = crate::amadeus_m::shard::ShardStore::open_dir_prefixado(dir, prefixo)?;
         if let Some(manifesto) = &manifesto {
+            manifesto.validar_diretorio(dir)?;
             manifesto.validar_store(&store)?;
         }
         let n = store.total_contexts();
@@ -817,9 +829,7 @@ impl HyperCube {
             let mut scratch = std::mem::take(&mut self.scratch);
             scratch.clear();
             let mut found = false;
-            if !self.clause_consolidado()
-                && let Some(view) = self.pending.get(k)
-            {
+            if let Some(view) = self.pending.get(k) {
                 scratch.extend_from_slice(view.items);
                 found = true;
             }
@@ -846,10 +856,11 @@ impl HyperCube {
             return Some(CandsView { items: &self.scratch, sum });
         }
 
-        if self.clause_consolidado() {
-            // Consolidado já embute pending e table. Mesmo sem soma,
-            // a fonte é só o shard; table não é fallback e pending
-            // em RAM não entra, para não contar a mesma fonte de novo.
+        if self.clause_consolidado() && self.pending.get(k).is_none() {
+            // Consolidado já embute pending e table do GGUF de origem.
+            // Sem pending pós-carga, a fonte é só o shard e table não é
+            // fallback. Com pending pós-carga, cai no caminho abaixo,
+            // que soma pending novo ao primeiro shard e exclui table.
             let Self {
                 shards,
                 hits,
@@ -918,6 +929,9 @@ impl HyperCube {
                 return Some(found);
             }
         }
+        if self.manifesto_consolidado.is_some() {
+            return None;
+        }
         if table.get(k).is_some() && contar {
             *hits += 1;
             if n < hits_ordem.len() {
@@ -962,7 +976,7 @@ impl HyperCube {
             let max_n = self.order.min(i);
             for n in 1..=max_n {
                 let k = chave(&packed[i - n..i]);
-                if self.spill_enabled {
+                if self.spill_enabled || self.clause_consolidado() {
                     self.pending.add(k, lex, 1.0);
                 } else {
                     self.table.add(k, lex, 1.0);
@@ -1692,7 +1706,7 @@ impl HyperCube {
                 // no modo spill aplicamos o delta em `pending` e ele vai para o
                 // próximo flush — o shard já gravado não é reescrito.
                 let k = chave(ctx);
-                if self.spill_enabled {
+                if self.spill_enabled || self.clause_consolidado() {
                     self.pending.add(k, t.lex, delta);
                 } else {
                     self.table.add_existing(k, t.lex, delta, 0.01);
@@ -2124,6 +2138,12 @@ mod tests_otimizacao {
             contextos: 1,
             candidatos: 3,
             bytes_shards: bytes,
+            arquivos: vec![crate::amadeus_m::shard::ArquivoConsolidado {
+                nome: "00000.cuboshard".into(),
+                bytes,
+                contextos: 1,
+                candidatos: 3,
+            }],
             modelo_sha256: "0".repeat(64),
             ferramenta: "teste".into(),
             criado_em: "2026-12-23T00:00:00Z".into(),
@@ -2132,7 +2152,6 @@ mod tests_otimizacao {
         crate::amadeus_m::shard::escrever_manifesto_consolidado(&dir, &manifesto).unwrap();
 
         let mut cube = HyperCube::new(1);
-        cube.pending.add(key, 20, 2.0);
         cube.table.add(key, 40, 4.0);
         assert_eq!(cube.attach_shards(&dir).unwrap(), 1);
         assert!(cube.clause_consolidado());
@@ -2152,6 +2171,16 @@ mod tests_otimizacao {
         assert!(!cache.ordens[0].pending_tem_chave);
         assert!(!cache.ordens[0].table_tem_chave);
         assert!((cache.ordens[0].soma_contexto_somado - 10.0).abs() < 0.01);
+
+        // Pending pós-carga é aprendizado novo: soma por cima do
+        // consolidado sem reintroduzir table.
+        cube.pending.add(key, 20, 1.0);
+        let com_pending_novo = cube.lookup_ctx(&ctx).unwrap();
+        assert!((com_pending_novo.sum - 11.0).abs() < 0.01);
+        assert!((com_pending_novo.get(20).unwrap() - 4.0).abs() < 0.01);
+        cube.soma_duplicatas_contexto = false;
+        let historico_com_pending = cube.lookup_ctx(&ctx).unwrap();
+        assert!((historico_com_pending.sum - 11.0).abs() < 0.01);
 
         drop(cube);
         std::fs::remove_dir_all(dir).unwrap();
