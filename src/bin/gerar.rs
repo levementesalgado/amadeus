@@ -36,6 +36,9 @@
 //! - `--explore-gramatical-ponderado` explore T2/T3 por contagem
 //! - `--mistura-t2-multi-hop` mistura distribuições no T2 multi-hop
 //! - `--reset-geracao` reseta estado e RNG por repetição
+//! - Ordem 7 opt-in: `--coerencia-reranqueio`,
+//!   `--coerencia-portao-numero`, `--coerencia-entidades` e
+//!   `--coerencia-parada-natural`, desligados por padrão
 //! - `--hier-shards` religa shards sentence, paragraph e text
 //! - `--temp-cubo`, `--temp-t2`, `--temp-t3`, `--temp-coesao`
 //! - `--explore-cubo`, `--explore-t2`, `--explore-t3`, `--explore-snn`
@@ -99,6 +102,10 @@ struct Cfg {
     explore_t3: Option<f32>,
     explore_snn: Option<f32>,
     clause: OpcoesClause,
+    coerencia_reranqueio: bool,
+    coerencia_portao_numero: bool,
+    coerencia_entidades: bool,
+    coerencia_parada_natural: bool,
     prompt: String,
 }
 
@@ -134,6 +141,8 @@ fn uso() -> ! {
          \x20      --soma-duplicatas-contexto --sem-soma-duplicatas-contexto\n\
          \x20      --trunca-fronteira-clausula --sem-trunca-fronteira-clausula\n\
          \x20      --legado-clause\n\
+         \x20      --coerencia-reranqueio --coerencia-portao-numero\n\
+         \x20      --coerencia-entidades --coerencia-parada-natural\n\
          \n\
          --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
          \x20        dentro do suporte coeso. 0 = coesão pura (padrão).\n\
@@ -184,6 +193,10 @@ fn parse_args() -> Cfg {
         explore_t3: None,
         explore_snn: None,
         clause: OpcoesClause::default(),
+        coerencia_reranqueio: false,
+        coerencia_portao_numero: false,
+        coerencia_entidades: false,
+        coerencia_parada_natural: false,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -218,6 +231,10 @@ fn parse_args() -> Cfg {
             "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
             "--reset-geracao" => cfg.reset_geracao = true,
             "--hier-shards" => cfg.hier_shards = true,
+            "--coerencia-reranqueio" => cfg.coerencia_reranqueio = true,
+            "--coerencia-portao-numero" => cfg.coerencia_portao_numero = true,
+            "--coerencia-entidades" => cfg.coerencia_entidades = true,
+            "--coerencia-parada-natural" => cfg.coerencia_parada_natural = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
             "--trunca-fronteira-clausula" => cfg.clause.ligar_truncamento(),
@@ -680,6 +697,9 @@ fn main() {
     g.diagnostico_mecanismo = cfg.diagnostico_mecanismo;
     g.realizacao_lex_morph = cfg.superficie.lex_morph;
     g.superficie_corrigida = cfg.superficie.corrigida;
+    g.coerencia_reranqueio = cfg.coerencia_reranqueio;
+    g.coerencia_portao_numero = cfg.coerencia_portao_numero;
+    g.coerencia_entidades = cfg.coerencia_entidades;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
     g.temp_cubo = cfg.temp_cubo;
@@ -763,6 +783,11 @@ fn main() {
     // dependências, senão os primeiros tokens saem sem contexto sintático.
     let seed = assign_dependencies(&seed);
     let _ = compute_clause_depths(&seed);
+    g.coerencia_prompt_lex = seed.iter().map(|t| t.lex).filter(|&lex| lex != 0).collect();
+    g.coerencia_prompt_tem_numero = cfg
+        .prompt
+        .split_whitespace()
+        .any(|w| TripleGrammar::forma_numerica(w.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ',')));
 
     if cfg.verboso {
         let ids: Vec<String> = seed
@@ -834,7 +859,24 @@ fn main() {
         // Retoma com o histórico atual (sentença seguinte) até completar
         // `n` tokens novos. Sem isso, prompts como "o Brasil é um país
         // grande" rendem poucas palavras.
-        if cfg.continuar {
+        if cfg.coerencia_parada_natural {
+            // Ordem 7: sem retomada. Se a primeira frase natural veio
+            // antes de 15 tokens novos, retoma só até esse piso e para
+            // no fim de frase seguinte.
+            if let Some(mut out) = saida.take() {
+                let mut voltas = 0;
+                while out.len().saturating_sub(seed.len()) < 15.min(cfg.n) && voltas < 12 {
+                    let falta = cfg.n - out.len().saturating_sub(seed.len());
+                    let antes = out.len();
+                    out = gerar_bloco(&mut g, modo, &out, falta);
+                    voltas += 1;
+                    if out.len() <= antes {
+                        break;
+                    }
+                }
+                saida = Some(out);
+            }
+        } else if cfg.continuar {
             if let Some(mut out) = saida.take() {
                 let mut voltas = 0;
                 while out.len().saturating_sub(seed.len()) < cfg.n && voltas < 12 {
@@ -926,6 +968,12 @@ fn main() {
             },
             g.superficie_fallbacks,
             g.superficie_reparos
+        );
+    }
+    if cfg.coerencia_reranqueio || cfg.coerencia_portao_numero || cfg.coerencia_entidades {
+        println!(
+            "▸ coerência Ordem 7: reranqueios {} | números bloqueados {} | entidades escolhidas {}",
+            g.coerencia_reranqueios, g.coerencia_numeros_bloqueados, g.coerencia_entidades_escolhidas
         );
     }
     if cfg.diagnostico_mecanismo {
