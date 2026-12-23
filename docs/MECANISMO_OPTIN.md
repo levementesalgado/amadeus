@@ -181,8 +181,11 @@ em `eval/ordem1_pre_registro.json`. Sem flag, o padrão histórico segue
 
 ## Ordem 2
 
-`--soma-duplicatas-contexto` é opt-in desligada em `gerar` e `chat`.
-Desligada, a consulta clause preserva a semântica histórica de primeiro
+Na Ordem 2, `--soma-duplicatas-contexto` entrou como opt-in desligada
+em `gerar` e `chat`. Na camada 2 da promoção, soma e truncamento de
+fronteira viraram padrão; ver `docs/PROMOCAO_SOMA_TRUNCAMENTO.md`.
+Desligada por `--sem-soma-duplicatas-contexto` ou `--legado-clause`, a
+consulta clause preserva a semântica histórica de primeiro
 acerto entre shards e sombreamento da `table`. Ligada, a mesma chave soma
 candidatos de `pending`, de todos os shards clause e da `table`, sem trocar
 chave, lambda, support, poda ou padrão. Desenho, critérios e limites ficam
