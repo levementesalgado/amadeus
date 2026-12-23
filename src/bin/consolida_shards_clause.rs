@@ -14,7 +14,7 @@ use amadeus::amadeus_m::ctx_table::merge_sorted;
 use amadeus::amadeus_m::shard::{
     AdocaoConsolidadoAntigo, MANIFESTO_CONSOLIDADO_SCHEMA, MANIFESTO_CONSOLIDADO_VERSAO,
     ManifestoConsolidado, ShardStore, agora_iso8601_utc, escrever_manifesto_consolidado,
-    escrever_shard_registros, ler_manifesto_consolidado, sha256_arquivo,
+    escrever_shard_registros, gravar_cache_validacao, ler_manifesto_consolidado, sha256_arquivo,
 };
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use serde_json::json;
@@ -44,7 +44,7 @@ struct Cfg {
 
 fn uso() -> ! {
     eprintln!(
-        "uso:\n  consolida_shards_clause --modelo GGUF --shards DIR_LEGADO --saida DIR_NOVO [--buckets N] [--ferramenta-commit SHA]\n  consolida_shards_clause --verificar --modelo GGUF --shards DIR_CONSOLIDADO\n  consolida_shards_clause --adotar-consolidado-antigo --modelo GGUF --shards DIR_CANDIDATO --legado DIR_LEGADO [--amostra-chaves N] [--ferramenta-commit SHA]"
+        "uso:\n  consolida_shards_clause --migrar --modelo GGUF --shards DIR_LEGADO --saida DIR_NOVO [--buckets N] [--ferramenta-commit SHA]\n  consolida_shards_clause --verificar --modelo GGUF --shards DIR_CONSOLIDADO\n  consolida_shards_clause --adotar-consolidado-antigo --modelo GGUF --shards DIR_CANDIDATO --legado DIR_LEGADO [--amostra-chaves N] [--ferramenta-commit SHA]\n\nmigração escreve diretório novo, preserva o legado, escreve o manifesto por último e verifica o resultado antes de anunciar sucesso"
     );
     std::process::exit(2);
 }
@@ -74,6 +74,11 @@ fn parse_args() -> Cfg {
     while i < args.len() {
         let nome = args[i].as_str();
         match nome {
+            "--migrar" => {
+                modo = Modo::Consolidar;
+                i += 1;
+                continue;
+            }
             "--verificar" => {
                 modo = Modo::Verificar;
                 i += 1;
@@ -168,8 +173,8 @@ fn sair_erro(contexto: &str, erro: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
-fn verificar(cfg: &Cfg) {
-    let manifesto = match ler_manifesto_consolidado(&cfg.shards) {
+fn verificar_dir(modelo: &str, shards: &Path) -> serde_json::Value {
+    let manifesto = match ler_manifesto_consolidado(shards) {
         Ok(Some(manifesto)) => manifesto,
         Ok(None) => sair_erro(
             "na verificação",
@@ -177,12 +182,13 @@ fn verificar(cfg: &Cfg) {
         ),
         Err(e) => sair_erro("na verificação", e),
     };
-    if let Err(e) = manifesto.validar_modelo(Path::new(&cfg.modelo)) {
+    if let Err(e) = manifesto.validar_modelo(Path::new(modelo)) {
         sair_erro("na verificação", e);
     }
-    let mut store = ShardStore::open_dir(&cfg.shards)
+    let _ = gravar_cache_validacao(shards, Path::new(modelo), &manifesto.modelo_sha256);
+    let mut store = ShardStore::open_dir(shards)
         .unwrap_or_else(|e| sair_erro("ao abrir shards", e));
-    if let Err(e) = manifesto.validar_diretorio(&cfg.shards) {
+    if let Err(e) = manifesto.validar_diretorio(shards) {
         sair_erro("na verificação", e);
     }
     if let Err(e) = manifesto.validar_store(&store) {
@@ -208,19 +214,22 @@ fn verificar(cfg: &Cfg) {
             ),
         );
     }
+    json!({
+        "verificado": true,
+        "shards": shards.to_string_lossy(),
+        "modelo": modelo,
+        "modelo_sha256": manifesto.modelo_sha256,
+        "contextos": registros,
+        "candidatos": candidatos,
+        "bytes_shards": manifesto.bytes_shards,
+        "chaves_duplicadas": duplicadas,
+    })
+}
+
+fn verificar(cfg: &Cfg) {
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({
-            "verificado": true,
-            "shards": cfg.shards.to_string_lossy(),
-            "modelo": cfg.modelo,
-            "modelo_sha256": manifesto.modelo_sha256,
-            "contextos": registros,
-            "candidatos": candidatos,
-            "bytes_shards": manifesto.bytes_shards,
-            "chaves_duplicadas": duplicadas,
-        }))
-        .unwrap()
+        serde_json::to_string_pretty(&verificar_dir(&cfg.modelo, &cfg.shards)).unwrap()
     );
 }
 
@@ -381,6 +390,7 @@ fn adotar_antigo(cfg: &Cfg) {
     };
     let caminho = escrever_manifesto_consolidado(&cfg.shards, &manifesto)
         .unwrap_or_else(|e| sair_erro("ao escrever manifesto", e));
+    let verificacao = verificar_dir(&cfg.modelo, &cfg.shards);
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -390,6 +400,9 @@ fn adotar_antigo(cfg: &Cfg) {
             "candidatos": candidatos_candidato,
             "amostra_chaves": amostra.len(),
             "amostra_candidatos_conferidos": candidatos_conferidos,
+            "verificacao_pos_adocao": verificacao,
+            "legado_preservado": legado.to_string_lossy(),
+            "reversao": "apontar --shards para o diretório legado; adoção só adicionou o manifesto ao candidato",
         }))
         .unwrap()
     );
@@ -621,6 +634,7 @@ fn main() {
             eprintln!("erro ao escrever manifesto consolidado: {e}");
             std::process::exit(1);
         });
+    let verificacao = verificar_dir(&cfg.modelo, &saida);
     let resumo = json!({
         "modelo": cfg.modelo,
         "shards_entrada": cfg.shards.to_string_lossy(),
@@ -646,6 +660,9 @@ fn main() {
             "candidatos": candidatos_depois,
             "bytes_shards": bytes_depois
         },
+        "verificacao_pos_migracao": verificacao,
+        "legado_preservado": cfg.shards.to_string_lossy(),
+        "reversao": "apontar --shards para o diretório legado preservado; migração não sobrescreve a entrada",
         "segundos_particao": segundos_particao,
         "segundos_total": inicio.elapsed().as_secs_f64(),
         "total_lex": total_lex
