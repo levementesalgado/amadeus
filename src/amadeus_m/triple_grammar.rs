@@ -2369,8 +2369,11 @@ impl TripleGrammar {
             }
             cand.push((score, lex));
         }
+        if cand.len() > 8 {
+            cand.select_nth_unstable_by(8, |a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+            cand.truncate(8);
+        }
         cand.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
-        cand.truncate(8);
         if cand.is_empty() { return None; }
         let max = cand[0].0;
         let pesos: Vec<f64> = cand.iter().map(|(s, _)| ((s - max) / 0.7).exp()).collect();
