@@ -51,6 +51,9 @@ struct Cfg {
     explore_t3: Option<f32>,
     explore_snn: Option<f32>,
     clause: OpcoesClause,
+    coerencia_reranqueio: bool,
+    coerencia_portao_numero: bool,
+    coerencia_entidades: bool,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
     instruct: Option<String>,
@@ -104,6 +107,9 @@ fn parse_args() -> Cfg {
         explore_t3: None,
         explore_snn: None,
         clause: OpcoesClause::default(),
+        coerencia_reranqueio: false,
+        coerencia_portao_numero: false,
+        coerencia_entidades: false,
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
     };
@@ -130,6 +136,9 @@ fn parse_args() -> Cfg {
             "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
             "--reset-geracao" => cfg.reset_geracao = true,
             "--hier-shards" => cfg.hier_shards = true,
+            "--coerencia-reranqueio" => cfg.coerencia_reranqueio = true,
+            "--coerencia-portao-numero" => cfg.coerencia_portao_numero = true,
+            "--coerencia-entidades" => cfg.coerencia_entidades = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
             "--trunca-fronteira-clausula" => cfg.clause.ligar_truncamento(),
@@ -167,6 +176,8 @@ fn parse_args() -> Cfg {
                      \x20     [--soma-duplicatas-contexto] [--sem-soma-duplicatas-contexto]\n\
                      \x20     [--trunca-fronteira-clausula] [--sem-trunca-fronteira-clausula]\n\
                      \x20     [--legado-clause]\n\
+                     \x20     [--coerencia-reranqueio] [--coerencia-portao-numero]\n\
+                     \x20     [--coerencia-entidades]\n\
                      \x20     [--instruct MODELO]   (híbrido: Ollama responde, AMADEUS dá contexto)"
                 );
                 std::process::exit(0);
@@ -254,6 +265,13 @@ fn decompilar(g: &mut TripleGrammar, tokens: &[Token7]) -> String {
 
 /// Um bloco de geração no modo escolhido.
 fn gerar_bloco(g: &mut TripleGrammar, entrada: &[Token7], n: usize, cfg: &Cfg) -> Vec<Token7> {
+    g.coerencia_prompt_lex = entrada.iter().map(|t| t.lex).filter(|&lex| lex != 0).collect();
+    g.coerencia_prompt_tem_numero = entrada.iter().any(|t| {
+        g.lex_forms
+            .get(t.lex as usize)
+            .map(|f| TripleGrammar::forma_numerica(f))
+            .unwrap_or(false)
+    });
     if !cfg.sem_snn && g.snn.is_some() {
         g.generate_with_snn(entrada, n)
     } else if cfg.dois_fases {
@@ -354,6 +372,9 @@ fn main() {
     g.diagnostico_mecanismo = cfg.diagnostico_mecanismo;
     g.realizacao_lex_morph = cfg.superficie.lex_morph;
     g.superficie_corrigida = cfg.superficie.corrigida;
+    g.coerencia_reranqueio = cfg.coerencia_reranqueio;
+    g.coerencia_portao_numero = cfg.coerencia_portao_numero;
+    g.coerencia_entidades = cfg.coerencia_entidades;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
     g.temp_cubo = cfg.temp_cubo;
