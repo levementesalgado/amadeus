@@ -1,12 +1,12 @@
 //! Opções clause compartilhadas por `gerar` e `chat`.
 //!
-//! Promoção camada 2: soma de fontes e truncamento de fronteira são
-//! o padrão em `gerar` e `chat`. Peso de unigrama 0,10, support 500,
-//! poda 2 e escalas lambda 1, 1 e 1 continuam históricos; parâmetros
-//! da finalista e consolidação recomendada ficam para camadas
-//! posteriores. Flags são aplicadas na ordem da linha de comando;
-//! uma flag explícita posterior vence `--legado-clause`, e
-//! `--legado-clause` posterior restaura o preset histórico.
+//! Promoção camadas 2 e 3: soma de fontes, truncamento de fronteira
+//! e parâmetros da finalista são o padrão em `gerar` e `chat`:
+//! peso de unigrama 0,10, support 100, poda 0,9999 e escalas lambda
+//! 1, 2 e 2. Consolidação recomendada fica para camada posterior.
+//! Flags são aplicadas na ordem da linha de comando; uma flag
+//! explícita posterior vence `--legado-clause`, e `--legado-clause`
+//! posterior restaura o preset histórico.
 
 use crate::amadeus_m::hypercube::{
     HyperCube, MIN_CAND_PADRAO, MIN_SUPPORT_PADRAO, ParametrosMassa, UNIGRAM_WEIGHT_PADRAO,
@@ -33,16 +33,20 @@ impl Default for OpcoesClause {
         Self {
             soma_duplicatas_contexto: true,
             trunca_fronteira_clausula: true,
-            parametros_massa: ParametrosMassa::default(),
+            parametros_massa: ParametrosMassa {
+                unigram_weight: Some(UNIGRAM_WEIGHT_PADRAO),
+                min_support: Some(100.0),
+                min_cand_count: Some(0.9999),
+            },
             escala_lambda_ordem1: 1.0,
-            escala_lambda_ordem2: 1.0,
-            escala_lambda_ordens3a9: 1.0,
+            escala_lambda_ordem2: 2.0,
+            escala_lambda_ordens3a9: 2.0,
             origem_soma: "padrao",
             origem_truncamento: "padrao",
-            origem_peso_unigrama: "padrao_ou_ambiente",
-            origem_support: "padrao_ou_ambiente",
-            origem_poda: "padrao_ou_ambiente",
-            origem_escalas_lambda: "padrao",
+            origem_peso_unigrama: "padrao_finalista",
+            origem_support: "padrao_finalista",
+            origem_poda: "padrao_finalista",
+            origem_escalas_lambda: "padrao_finalista",
         }
     }
 }
@@ -180,17 +184,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn padrao_promove_soma_e_truncamento_sem_finalista() {
+    fn padrao_promove_soma_truncamento_e_finalista() {
         let opcoes = OpcoesClause::default();
         assert!(opcoes.soma_duplicatas_contexto);
         assert!(opcoes.trunca_fronteira_clausula);
         assert_eq!(opcoes.origem_soma, "padrao");
         assert_eq!(opcoes.origem_truncamento, "padrao");
-        // Parâmetros da finalista não entram nesta camada.
-        assert_eq!(opcoes.parametros_massa, ParametrosMassa::default());
+        assert_eq!(opcoes.parametros_massa.unigram_weight, Some(0.10));
+        assert_eq!(opcoes.parametros_massa.min_support, Some(100.0));
+        assert_eq!(opcoes.parametros_massa.min_cand_count, Some(0.9999));
         assert_eq!(opcoes.escala_lambda_ordem1, 1.0);
+        assert_eq!(opcoes.escala_lambda_ordem2, 2.0);
+        assert_eq!(opcoes.escala_lambda_ordens3a9, 2.0);
+        assert_eq!(opcoes.origem_support, "padrao_finalista");
+        assert_eq!(opcoes.origem_escalas_lambda, "padrao_finalista");
+    }
+
+    #[test]
+    fn reversao_explicita_e_legado_restauram_historico() {
+        let mut opcoes = OpcoesClause::default();
+        opcoes.desligar_soma();
+        opcoes.desligar_truncamento();
+        opcoes.definir_peso_unigrama(UNIGRAM_WEIGHT_PADRAO);
+        opcoes.definir_support_minimo(MIN_SUPPORT_PADRAO);
+        opcoes.definir_poda_minima(MIN_CAND_PADRAO);
+        opcoes.definir_escala_lambda_ordem1(1.0);
+        opcoes.definir_escala_lambda_ordem2(1.0);
+        opcoes.definir_escala_lambda_ordens3a9(1.0);
+        assert!(!opcoes.soma_duplicatas_contexto);
+        assert!(!opcoes.trunca_fronteira_clausula);
+        assert_eq!(opcoes.parametros_massa.min_support, Some(500.0));
+        assert_eq!(opcoes.parametros_massa.min_cand_count, Some(2.0));
+        assert_eq!(opcoes.escala_lambda_ordem2, 1.0);
+        assert_eq!(opcoes.origem_support, "flag_explicita");
+
+        // Flag posterior ao preset vence; preset posterior restaura tudo.
+        opcoes.aplicar_legado();
+        opcoes.definir_support_minimo(100.0);
+        opcoes.definir_escala_lambda_ordens3a9(2.0);
+        assert_eq!(opcoes.parametros_massa.min_support, Some(100.0));
+        assert_eq!(opcoes.escala_lambda_ordens3a9, 2.0);
+        opcoes.aplicar_legado();
+        assert_eq!(opcoes.parametros_massa.min_support, Some(500.0));
+        assert_eq!(opcoes.parametros_massa.min_cand_count, Some(2.0));
         assert_eq!(opcoes.escala_lambda_ordem2, 1.0);
         assert_eq!(opcoes.escala_lambda_ordens3a9, 1.0);
+        assert_eq!(opcoes.origem_escalas_lambda, "preset_legado");
     }
 
     #[test]

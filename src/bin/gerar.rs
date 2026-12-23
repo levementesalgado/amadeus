@@ -36,8 +36,10 @@
 //! - `--hier-shards` religa shards sentence, paragraph e text
 //! - `--temp-cubo`, `--temp-t2`, `--temp-t3`, `--temp-coesao`
 //! - `--explore-cubo`, `--explore-t2`, `--explore-t3`, `--explore-snn`
-//! - `--peso-unigrama`, `--support-minimo`, `--poda-minima` Ordem 1 opt-in
-//! - soma de fontes e truncamento de fronteira clause são o padrão;
+//! - soma, truncamento e finalista clause são o padrão: peso 0,10,
+//!   support 100, poda 0,9999 e escalas lambda 1, 2 e 2
+//! - `--peso-unigrama`, `--support-minimo`, `--poda-minima` e
+//!   `--escala-lambda-*` ajustam valores na ordem das flags;
 //!   `--sem-soma-duplicatas-contexto`, `--sem-trunca-fronteira-clausula`
 //!   e `--legado-clause` revertem para o comportamento histórico
 
