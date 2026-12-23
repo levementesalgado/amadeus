@@ -30,7 +30,8 @@ da amostragem regenerada, SHA-256
 Elegíveis: namespace 0, sem redirect, limpeza e filtro textual
 `is_low_textual` de `tools/resample_dump.py`. Candidatos são ordenados
 por SHA-256 de seed `20261224`, page id e título normalizado. O pool
-examinado tem até 3.000 candidatos elegíveis nessa ordem. Aceitação em
+examinado tem até 3.000 candidatos elegíveis e sem título excluído
+nessa ordem, emenda clarificada antes da seleção. Aceitação em
 ordem até 144 artigos, excluindo título normalizado presente no corpus
 regenerado, hash exato de texto limpo normalizado presente no corpus e
 near-duplicate contra qualquer um dos 6.021 documentos do manifesto ou
