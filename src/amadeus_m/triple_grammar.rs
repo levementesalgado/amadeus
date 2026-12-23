@@ -3431,7 +3431,7 @@ impl TripleGrammar {
                 // fallback somaria pending e table já embutidos.
                 let manifesto = crate::amadeus_m::shard::ler_manifesto_consolidado(&dir)?;
                 if let Some(manifesto) = &manifesto {
-                    manifesto.validar_modelo(std::path::Path::new(path))?;
+                    manifesto.validar_modelo_com_cache(&dir, std::path::Path::new(path))?;
                 }
                 match self.hier.clause.attach_shards(&dir) {
                     Ok(n) if n > 0 => eprintln!(

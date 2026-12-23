@@ -275,5 +275,34 @@
     "comando literal de treino, incluindo max-tokens e variaveis de ambiente nao registradas em log",
     "toolchain Rust, sistema, CPU e numero de threads da regeneracao",
     "local de arquivamento de longo prazo dos artefatos grandes e do corpus"
-  ]
+  ],
+  "consolidados_clause_recomendados": {
+    "data_registro": "2026-12-23",
+    "estado": "gerados localmente na camada 4 a partir dos shards legados regenerados, verificados com hash completo do GGUF, nao versionados no Git",
+    "hash_shards": "SHA-256 das linhas nome<TAB>tamanho_bytes<TAB>sha256_hex<LF> somente dos arquivos .cuboshard ordenados, algoritmo hash_diretorio_v1 sem o manifesto JSON, que carrega data e ferramenta",
+    "artefatos": [
+      {
+        "id": "v11_consolidado",
+        "modelo_sha256": "ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50",
+        "legado_caminho_logico": "training/spills/v11",
+        "caminho_logico_sugerido": "training/consolidado-v11",
+        "arquivos_cuboshard": 128,
+        "contextos": 25313427,
+        "candidatos": 30832990,
+        "bytes_shards": 590015332,
+        "sha256_shards": "593a21808432d775db8bb876d2c2712135d7735138814b39807080ef962ae458"
+      },
+      {
+        "id": "v12_consolidado",
+        "modelo_sha256": "a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514",
+        "legado_caminho_logico": "training/spills/v12",
+        "caminho_logico_sugerido": "training/consolidado-v12",
+        "arquivos_cuboshard": 128,
+        "contextos": 24716997,
+        "candidatos": 30266147,
+        "bytes_shards": 577071394,
+        "sha256_shards": "f22795a164b569f7e2039a216b3eb177d7dc014ed86ef427c84ae9fb4e9217a1"
+      }
+    ]
+  }
 }

@@ -43,6 +43,22 @@ cargo run --release --bin gerar -- --modelo training/wikipedia_v11.gguf --shards
 cargo run --release --bin benchmark_wikipedia  # avalia
 ```
 
+**Formato clause recomendado para inferência:** diretório consolidado com
+`consolidado-clause.json`, gerado em diretório novo e verificado, com o
+legado preservado para treino, spill e reversão fiel. Migração nunca é
+silenciosa nem sobrescreve a entrada:
+
+```bash
+./target/release/consolida_shards_clause --migrar --modelo training/wikipedia_v11.gguf --shards training/spills/v11 --saida training/consolidado-v11 --buckets 128
+./target/release/consolida_shards_clause --verificar --modelo training/wikipedia_v11.gguf --shards training/consolidado-v11
+cargo run --release --bin gerar -- --modelo training/wikipedia_v11.gguf --shards training/consolidado-v11 "o Brasil é um país grande"
+```
+
+Consolidado antigo sem marcador só deve ser usado depois de adoção com
+prova contra o legado. Requantização pode mudar texto amostrado mesmo com
+NLL equivalente. Detalhe, custos e reversão em
+[`docs/PROMOCAO_CONSOLIDACAO.md`](docs/PROMOCAO_CONSOLIDACAO.md).
+
 **Estado medido em 2026-11-15 (pós-v11):** o modelo medido é
 `training/wikipedia_v11.gguf` (1,2 GB) + `training/spills/v11` (58 shards
 canônicos + 2 `sentence_`, 662 MB), treinado com a mesma receita do v9 e
