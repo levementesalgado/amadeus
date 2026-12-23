@@ -663,7 +663,6 @@ def gerar(args: argparse.Namespace) -> int:
                             "--diagnostico-mecanismo",
                             "--reset-geracao",
                         ]
-                        comando.extend(args_modo)
                         comando.extend(flags)
                         comando.append(prompt["prompt"])
                         tarefas.append((base, prompt, comando))
@@ -743,6 +742,7 @@ def equivalencia(args: argparse.Namespace) -> int:
     # Reusa o desenho da Ordem 2 chamando o modulo como biblioteca nao e
     # possivel sem Namespace compativel; implementacao curta e explicita.
     recusar_cego(args.bin, args.bin_base, args.modelo, args.saida_json)
+    flag_branch = list(getattr(args, "flag_branch", []) or [])
     ambiente, removidas = ambiente_limpo()
     modos = [
         ("snn_pura", []),
@@ -758,7 +758,10 @@ def equivalencia(args: argparse.Namespace) -> int:
     if args.retomar and args.saida_json.exists():
         anterior = json.loads(args.saida_json.read_text(encoding="utf-8"))
         for registro in anterior.get("registros", []):
-            if all(s["retorno"] == 0 and s["texto"] for s in registro["saidas"].values()):
+            comando_branch = registro["saidas"].get("branch_desligado", {}).get("comando", [])
+            if all(s["retorno"] == 0 and s["texto"] for s in registro["saidas"].values()) and all(
+                flag in comando_branch for flag in flag_branch
+            ):
                 existentes.append(registro)
                 chaves.add((registro["modo"], registro["prompt_id"]))
     tarefas = [
@@ -787,6 +790,8 @@ def equivalencia(args: argparse.Namespace) -> int:
                 "0",
                 "--reset-geracao",
             ]
+            if rotulo == "branch_desligado":
+                comando.extend(flag_branch)
             comando.extend(args_modo)
             comando.append(prompt["prompt"])
             inicio = time.perf_counter()
@@ -823,6 +828,7 @@ def equivalencia(args: argparse.Namespace) -> int:
     por_chave = {(r["modo"], r["prompt_id"]): r for r in existentes + novos}
     registros = [por_chave[k] for k in sorted(por_chave)]
     saida = {
+        "flag_branch": flag_branch,
         "ambiente_removido": removidas,
         "registros": registros,
         "iguais": sum(1 for r in registros if r["base_igual_branch_desligado"]),
@@ -884,6 +890,7 @@ def main() -> int:
     p.add_argument("--saida-json", type=Path, required=True)
     p.add_argument("--trabalhadores", type=int, default=1)
     p.add_argument("--modos", default="")
+    p.add_argument("--flag-branch", action="append", default=[])
     p.add_argument("--retomar", action="store_true")
     p.set_defaults(func=equivalencia)
 
