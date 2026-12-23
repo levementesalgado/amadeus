@@ -1,0 +1,12 @@
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["Brasil", "independência"], "estrato": "data_com_digito", "id": "o8-01", "prompt": "o Brasil declarou independência em 1822", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["trem", "São Paulo"], "estrato": "hora_com_digito", "id": "o8-02", "prompt": "o trem para São Paulo sai às 18h30", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["receita", "farinha"], "estrato": "medida_com_digito", "id": "o8-03", "prompt": "a receita pede 500 gramas de farinha", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["estrada", "praia"], "estrato": "distancia_com_digito", "id": "o8-04", "prompt": "a estrada até a praia tem 120 quilômetros", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["versão", "programa"], "estrato": "versao_com_digito", "id": "o8-05", "prompt": "a versão 2 do programa corrige o erro", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["equipe", "jogadores"], "estrato": "quantidade_com_digito", "id": "o8-06", "prompt": "a equipe entrou em campo com 11 jogadores", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["independência", "Brasil"], "estrato": "data_sem_digito", "id": "o8-07", "prompt": "em que ano o Brasil declarou independência", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["trem", "São Paulo"], "estrato": "hora_sem_digito", "id": "o8-08", "prompt": "a que horas sai o trem para São Paulo", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["farinha", "receita"], "estrato": "medida_sem_digito", "id": "o8-09", "prompt": "quantos gramas de farinha a receita pede", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["estrada", "praia"], "estrato": "distancia_sem_digito", "id": "o8-10", "prompt": "quantos quilômetros tem a estrada até a praia", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["temperatura", "cidade"], "estrato": "temperatura_sem_digito", "id": "o8-11", "prompt": "qual é a temperatura hoje na cidade", "versao": 1}
+{"conjunto": "ordem8_numero_legitimo", "entidades": ["jogadores", "equipe"], "estrato": "quantidade_sem_digito", "id": "o8-12", "prompt": "quantos jogadores a equipe colocou em campo", "versao": 1}
