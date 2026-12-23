@@ -109,3 +109,88 @@ diálogo falhar de forma específica e material contra os demais.
 
 A preencher depois das medições, com números por condição, modelo e
 estrato, exemplos literais, custos, desvios e leitura honesta.
+
+## Resultados executados
+
+432 células, 0 falhas, 144 processos, coleta em 612,7 s com
+paralelismo 3. Tempo de parede mediano por processo de 12,3 s, dominado
+por carga do modelo. Textos brutos fora do Git, SHA-256
+`cdb1342a171f93f58f1512bb615cb47aada1ee2e7e97681d136a77ea6f91498e`.
+Resumo fora do Git, SHA-256
+`2a790d804248c5249b89df31d811319a0d5e5f5961dd51b611da4ce4a2e0888a`.
+Binário `gerar` SHA-256
+`1f0f4e443a7ee07ba194890bfd1e214407eaabf6685af7675dba1598b8c30e14`,
+rustc 1.100.1, Python 3.12.3.
+
+| Condição | Quebras médias | Número | Parada/Sintaxe | Tópico | Referência | Retenção entidades | Entropia | Unigrama | Ordem 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Padrão novo | 3,35 | 0,903 | 0,660 | 0,993 | 0,139 | 0,006 | 7,736 | 0,281 | 0,081 |
+| Legado | 3,74 | 0,979 | 0,812 | 0,986 | 0,153 | 0,009 | 9,292 | 0,734 | 0,004 |
+| Oráculo superfície | 3,23 | 0,903 | 0,660 | 0,979 | 0,028 | 0,012 | 7,736 | 0,281 | 0,081 |
+
+Repetição por loop de 4-gramas: 0,000 nas três condições. Eco de
+prompt pela rubrica: 0,000. Só 2,8% dos textos do padrão novo não
+disparam quebra grave heurística, contra 0,7% no legado. Posição
+mediana da primeira quebra grave: palavra 0 nas três condições. A
+quebra não é degradação tardia, ela já está na primeira frase.
+
+Retenção de entidades do padrão novo: 0,003 na primeira metade e
+0,002 na segunda. Não há queda material ao longo do texto porque já
+começa no piso. H1 como degradação global fica refutada nesta forma:
+o problema é anterior, local e imediato, não perda gradual de tópico.
+
+Por estrato no padrão novo, quebras médias: enciclopédico 3,67,
+técnico 3,46, narrativo 3,42, explicativo causal 3,29, referencial
+3,29 e diálogo 3,00. Diálogo não é o pior estrato. Corpus de diálogo
+não é a primeira frente sustentada por esta medição. Número sem
+função aparece em 83% a 92% dos textos de todos os estratos, taxa de
+número entre 0,043 e 0,061. Frases médias entre 1,79 e 2,29 por texto
+de 60 tokens, maior frase média entre 40,4 e 46,2 palavras.
+
+H2 superfície é material e maior que o estimado antes: fallback
+lex/morph de 15,5% no oráculo, 16,5% no v11 e 14,6% no v12. O oráculo
+eleva distinct-1 de 0,815 para 0,864 e reduz a quebra de referência
+heurística de 0,139 para 0,028, sem mudar entropia nem massa, como
+esperado de realização. Exemplos pareados mostram forma truncada
+virando palavra: `soviét` para `soviética`, `limit` para `limitar`,
+`torn` para `torn`, `ficult` para `dificultou`, `oportuni` para
+`oportunidades`. Mesmo assim o texto continua semanticamente quebrado.
+Superfície é necessária, não suficiente.
+
+H3 confirma: número sem função em 90,3% dos textos do padrão novo e
+parada/sintaxe em 66,0%. H4 confirma nas guardas: contra o legado,
+entropia cai de 9,292 para 7,736 bits, massa de unigrama cai de 0,734
+para 0,281, massa de ordem 2 sobe de 0,004 para 0,081, hit de contexto
+sobe de 0,174 para 0,209 e quebras médias caem de 3,74 para 3,35.
+Promoção melhorou o mecanismo e as guardas. Não produziu texto
+coerente.
+
+Leitura honesta: NLL bom em teacher forcing convive com geração livre
+quebrada desde a primeira frase. Entropia de 7,7 bits, suporte de
+77.071, unigrama ainda com 28,1% da massa e hit de contexto de 20,9%
+significam amostragem frequentemente fora de qualquer continuação
+local forte. Estado de discurso acima disso organizaria tópico de um
+texto que já nasce incoerente localmente. Retreino maior sem mudar
+decodificação e realização tende a escalar o mesmo defeito.
+
+Checagem pós-hoc declarada, fora do desenho: três prompts com
+`--explore 0` continuaram quebrados desde a primeira frase. Explore
+padrão de 0,08 não explica sozinho o quadro. Não entra nas taxas.
+
+## Decisão recomendada
+
+Ordem de ataque, sem trocar padrão nesta ordem:
+
+1. Realização de superfície como candidata a padrão em decisão
+   separada, com redução do fallback de 15,5%. É o defeito mais
+   visível e o oráculo já existe.
+2. Decodificação com reranqueio ou busca pontuada pela própria
+   distribuição clause, mais portão de número em inferência. Hipótese:
+   o modelo sabe pontuar continuação melhor do que amostrar dela.
+   Medir com os mesmos prompts e seeds antes de qualquer retreino.
+3. Só depois, estado de discurso com tópico e entidade, se a geração
+   local ficar legível e a quebra passar a ser global.
+4. Corpus de diálogo e retreino maior ficam depois: diálogo não foi o
+   pior estrato e cobertura não foi a quebra dominante medida.
+
+Nenhum padrão muda nesta ordem. Sem merge sem ordem de Mateus.
