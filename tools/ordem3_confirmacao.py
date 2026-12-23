@@ -142,6 +142,7 @@ def metricas_token(
     support: float = 500.0,
     poda: float = 2.0,
     escala: Sequence[float] = (1.0, 1.0, 1.0),
+    lambdas: Sequence[Sequence[float]] | None = None,
 ) -> dict:
     if poda not in LIMIARES:
         raise ValueError(f"poda fora do cache: {poda}")
@@ -150,7 +151,8 @@ def metricas_token(
     soma_unigrama = float(metadata["soma_unigrama"])
     faixa_ouro = int(registro["faixa_ouro"])
     distancia = int(registro.get("distancia_fronteira", 999))
-    lambdas = lambdas_escaladas(metadata, escala)
+    if lambdas is None:
+        lambdas = lambdas_escaladas(metadata, escala)
     numerador = peso * float(registro["unigrama_ouro"]) / total_lex if total_lex else 0.0
     denominador = peso * soma_unigrama / total_lex if total_lex else 0.0
     denominador_legado = denominador
@@ -262,89 +264,170 @@ def celulas_parametros() -> tuple[list[dict], list[tuple[str, str]]]:
     return list(celulas.values()), contrastes
 
 
-def analisar_modelo(
-    metadata: dict,
-    tokens: list[dict],
-    metadata_cons: dict | None,
-    tokens_cons: list[dict] | None,
-) -> dict:
-    condicoes: dict[str, list[dict]] = {}
+def iter_cache(caminho: Path):
+    recusar_cego(caminho)
+    metadata = None
+    artigos = []
+    fim = {}
+    with caminho.open(encoding="utf-8") as arquivo:
+        for linha in arquivo:
+            if not linha.strip():
+                continue
+            registro = json.loads(linha)
+            tipo = registro.get("tipo")
+            if tipo == "metadata":
+                metadata = registro
+                if int(metadata.get("versao_cache", 0)) < 3:
+                    raise ValueError(f"cache sem campos v3: {caminho}")
+                yield ("metadata", metadata)
+            elif tipo == "artigo":
+                artigos.append(registro)
+            elif tipo == "token":
+                yield ("token", registro)
+            elif tipo == "fim":
+                fim = registro
+            else:
+                raise ValueError(f"tipo desconhecido {tipo!r}")
+    yield ("fim", fim, artigos)
+
+
+def novo_agregado():
+    return {
+        "por_artigo": defaultdict(lambda: [0.0, 0.0, 0]),
+        "nll": 0.0,
+        "nll_legado": 0.0,
+        "prob_zero": 0.0,
+        "fracao_unigrama": 0.0,
+        "fracoes_ordem": [0.0] * 9,
+        "fracao_podada_relativa": 0.0,
+        "tokens": 0,
+    }
+
+
+def somar_agregado(agregado, artigo, metrica):
+    item = agregado["por_artigo"][artigo]
+    item[0] += metrica["nll"]
+    item[1] += metrica["nll_legado"]
+    item[2] += 1
+    agregado["nll"] += metrica["nll"]
+    agregado["nll_legado"] += metrica["nll_legado"]
+    agregado["prob_zero"] += metrica["prob_zero"]
+    agregado["fracao_unigrama"] += metrica["fracao_unigrama"]
+    for i, valor in enumerate(metrica["fracoes_ordem"]):
+        agregado["fracoes_ordem"][i] += valor
+    agregado["fracao_podada_relativa"] += metrica["fracao_podada_relativa"]
+    agregado["tokens"] += 1
+
+
+def resumo_agregado(agregado):
+    n = agregado["tokens"] or 1
+    return {
+        "nll_token": agregado["nll"] / n,
+        "nll_legado_token": agregado["nll_legado"] / n,
+        "prob_zero": agregado["prob_zero"] / n,
+        "fracao_unigrama": agregado["fracao_unigrama"] / n,
+        "fracoes_ordem": [v / n for v in agregado["fracoes_ordem"]],
+        "fracao_podada_relativa": agregado["fracao_podada_relativa"] / n,
+    }
+
+
+def comparacao_agregados(atual, referencia):
+    nomes = sorted(set(atual["por_artigo"]) & set(referencia["por_artigo"]))
+    deltas = []
+    deltas_legado = []
+    for nome in nomes:
+        a = atual["por_artigo"][nome]
+        b = referencia["por_artigo"][nome]
+        deltas.append(a[0] / a[2] - b[0] / b[2])
+        deltas_legado.append(a[1] / a[2] - b[1] / b[2])
+    return {"nll": bootstrap(deltas), "nll_legado": bootstrap(deltas_legado)}
+
+
+def analisar_modelo(caminho: Path, caminho_cons: Path | None) -> dict:
+    iter_original = iter_cache(caminho)
+    tipo, metadata = next(iter_original)
+    if tipo != "metadata":
+        raise ValueError("cache sem metadata inicial")
+    metadata_cons = None
+    iter_cons = None
+    if caminho_cons is not None:
+        iter_cons = iter_cache(caminho_cons)
+        tipo_cons, metadata_cons = next(iter_cons)
+        if tipo_cons != "metadata":
+            raise ValueError("cache consolidado sem metadata inicial")
+
     definicoes = {
-        "baseline": (metadata, tokens, False, False),
-        "soma": (metadata, tokens, True, False),
-        "soma_e_trunca": (metadata, tokens, True, True),
-        "trunca": (metadata, tokens, False, True),
+        "baseline": ("original", False, False),
+        "soma": ("original", True, False),
+        "soma_e_trunca": ("original", True, True),
+        "trunca": ("original", False, True),
     }
-    if metadata_cons is not None and tokens_cons is not None:
-        if len(tokens_cons) != len(tokens):
-            raise ValueError("cache consolidado com tokens divergentes")
-        definicoes["consolidado"] = (metadata_cons, tokens_cons, False, False)
-        definicoes["consolidado_e_trunca"] = (metadata_cons, tokens_cons, False, True)
-        definicoes["consolidado_soma_cache"] = (metadata_cons, tokens_cons, True, False)
-    for nome, (meta, registros, somado, trunca) in definicoes.items():
-        condicoes[nome] = [
-            metricas_token(meta, registro, somado=somado, trunca=trunca)
-            for registro in registros
-        ]
-
-    artigos = [registro["artigo"] for registro in tokens]
-
-    def comparacao(atual: str, referencia: str) -> dict:
-        por_artigo: dict[str, dict[str, list[float]]] = defaultdict(
-            lambda: defaultdict(list)
-        )
-        legado: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
-        for artigo, a, b in zip(artigos, condicoes[atual], condicoes[referencia]):
-            por_artigo[artigo][atual].append(a["nll"])
-            por_artigo[artigo][referencia].append(b["nll"])
-            legado[artigo][atual].append(a["nll_legado"])
-            legado[artigo][referencia].append(b["nll_legado"])
-        nomes = sorted(por_artigo)
-        deltas = [
-            media(por_artigo[a][atual]) - media(por_artigo[a][referencia]) for a in nomes
-        ]
-        deltas_legado = [
-            media(legado[a][atual]) - media(legado[a][referencia]) for a in nomes
-        ]
-        return {"nll": bootstrap(deltas), "nll_legado": bootstrap(deltas_legado)}
-
-    primarias = {
-        "soma_contra_baseline": comparacao("soma", "baseline"),
-        "soma_trunca_contra_soma": comparacao("soma_e_trunca", "soma"),
-    }
-    ajustados = holm({k: v["nll"]["p_bootstrap"] for k, v in primarias.items()})
-    for nome, valor in ajustados.items():
-        primarias[nome]["nll"]["holm"] = valor
-    equivalencias = {}
-    if "consolidado" in condicoes:
-        equivalencias["consolidado_contra_soma"] = comparacao("consolidado", "soma")
-        equivalencias["consolidado_trunca_contra_soma_trunca"] = comparacao(
-            "consolidado_e_trunca", "soma_e_trunca"
-        )
-        equivalencias["consolidado_soma_cache_contra_consolidado"] = comparacao(
-            "consolidado_soma_cache", "consolidado"
-        )
-
-    resumo = {}
-    for nome, metricas in condicoes.items():
-        resumo[nome] = {
-            "nll_token": media(m["nll"] for m in metricas),
-            "nll_legado_token": media(m["nll_legado"] for m in metricas),
-            "prob_zero": media(m["prob_zero"] for m in metricas),
-            "fracao_unigrama": media(m["fracao_unigrama"] for m in metricas),
-            "fracoes_ordem": [
-                media(m["fracoes_ordem"][i] for m in metricas) for i in range(9)
-            ],
-            "fracao_podada_relativa": media(
-                m["fracao_podada_relativa"] for m in metricas
-            ),
-        }
-
+    if caminho_cons is not None:
+        definicoes["consolidado"] = ("consolidado", False, False)
+        definicoes["consolidado_e_trunca"] = ("consolidado", False, True)
+        definicoes["consolidado_soma_cache"] = ("consolidado", True, False)
+    agregados = {nome: novo_agregado() for nome in definicoes}
     celulas, contrastes = celulas_parametros()
-    metricas_celulas: dict[str, list[dict]] = {}
-    for celula in celulas:
-        metricas_celulas[celula["nome"]] = [
-            metricas_token(
+    agregados_celulas = {celula["nome"]: novo_agregado() for celula in celulas}
+    diagnosticas_def = {
+        "poda_0_R": {"poda": 0.0},
+        "poda_0p5_R": {"poda": 0.5},
+        "support_5": {"support": 5.0, "poda": 0.9999},
+        "support_1000": {"support": 1000.0},
+        "ordem1_maior_R": {"escala": (1.25, 1.0, 1.0)},
+        "altas_menor_R": {"escala": (1.0, 0.5, 0.5)},
+    }
+    agregados_diag = {nome: novo_agregado() for nome in diagnosticas_def}
+    lambdas_base = lambdas_escaladas(metadata, (1.0, 1.0, 1.0))
+    lambdas_cons = (
+        lambdas_escaladas(metadata_cons, (1.0, 1.0, 1.0)) if metadata_cons else None
+    )
+    lambdas_celulas = {
+        celula["nome"]: lambdas_escaladas(metadata, celula["escala"])
+        for celula in celulas
+    }
+    lambdas_diag = {
+        nome: lambdas_escaladas(metadata, kwargs.get("escala", (1.0, 1.0, 1.0)))
+        for nome, kwargs in diagnosticas_def.items()
+    }
+
+    tokens = 0
+    fim = {}
+    artigos = []
+    while True:
+        item = next(iter_original, None)
+        if item is None:
+            break
+        if item[0] == "fim":
+            fim, artigos = item[1], item[2]
+            break
+        registro = item[1]
+        registro_cons = None
+        if iter_cons is not None:
+            item_cons = next(iter_cons, None)
+            if item_cons is None or item_cons[0] != "token":
+                raise ValueError("cache consolidado desalinhado")
+            registro_cons = item_cons[1]
+            if registro_cons["artigo"] != registro["artigo"]:
+                raise ValueError("cache consolidado com artigo divergente")
+        tokens += 1
+        artigo = registro["artigo"]
+        for nome, (fonte, somado, trunca) in definicoes.items():
+            if fonte == "original":
+                metrica = metricas_token(
+                    metadata, registro, somado=somado, trunca=trunca, lambdas=lambdas_base
+                )
+            else:
+                metrica = metricas_token(
+                    metadata_cons,
+                    registro_cons,
+                    somado=somado,
+                    trunca=trunca,
+                    lambdas=lambdas_cons,
+                )
+            somar_agregado(agregados[nome], artigo, metrica)
+        for celula in celulas:
+            metrica = metricas_token(
                 metadata,
                 registro,
                 somado=True,
@@ -353,55 +436,47 @@ def analisar_modelo(
                 support=celula["support"],
                 poda=celula["poda"],
                 escala=celula["escala"],
+                lambdas=lambdas_celulas[celula["nome"]],
             )
-            for registro in tokens
-        ]
-    # Diagnosticas de identidade e direcao, fora da familia.
-    diagnosticas = {}
-    for nome_diag, kwargs in {
-        "poda_0_R": {"poda": 0.0},
-        "poda_0p5_R": {"poda": 0.5},
-        "support_5": {"support": 5.0, "poda": 0.9999},
-        "support_1000": {"support": 1000.0},
-        "ordem1_maior_R": {"escala": (1.25, 1.0, 1.0)},
-        "altas_menor_R": {"escala": (1.0, 0.5, 0.5)},
-    }.items():
-        valores = [
-            metricas_token(metadata, registro, somado=True, trunca=True, **kwargs)
-            for registro in tokens
-        ]
-        diagnosticas[nome_diag] = {
-            "nll_token": media(m["nll"] for m in valores),
-            "delta_token_contra_R": media(m["nll"] for m in valores)
-            - media(m["nll"] for m in metricas_celulas["s500_p2_w0.1"]),
-        }
+            somar_agregado(agregados_celulas[celula["nome"]], artigo, metrica)
+        for nome, kwargs in diagnosticas_def.items():
+            metrica = metricas_token(
+                metadata,
+                registro,
+                somado=True,
+                trunca=True,
+                lambdas=lambdas_diag[nome],
+                **kwargs,
+            )
+            somar_agregado(agregados_diag[nome], artigo, metrica)
 
-    def comparacao_celulas(atual: str, referencia: str) -> dict:
-        por_artigo: dict[str, dict[str, list[float]]] = defaultdict(
-            lambda: defaultdict(list)
+    primarias = {
+        "soma_contra_baseline": comparacao_agregados(agregados["soma"], agregados["baseline"]),
+        "soma_trunca_contra_soma": comparacao_agregados(
+            agregados["soma_e_trunca"], agregados["soma"]
+        ),
+    }
+    ajustados = holm({k: v["nll"]["p_bootstrap"] for k, v in primarias.items()})
+    for nome, valor in ajustados.items():
+        primarias[nome]["nll"]["holm"] = valor
+    equivalencias = {}
+    if caminho_cons is not None:
+        equivalencias["consolidado_contra_soma"] = comparacao_agregados(
+            agregados["consolidado"], agregados["soma"]
         )
-        legado: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
-        for artigo, a, b in zip(
-            artigos, metricas_celulas[atual], metricas_celulas[referencia]
-        ):
-            por_artigo[artigo][atual].append(a["nll"])
-            por_artigo[artigo][referencia].append(b["nll"])
-            legado[artigo][atual].append(a["nll_legado"])
-            legado[artigo][referencia].append(b["nll_legado"])
-        nomes = sorted(por_artigo)
-        return {
-            "nll": bootstrap(
-                [media(por_artigo[a][atual]) - media(por_artigo[a][referencia]) for a in nomes]
-            ),
-            "nll_legado": bootstrap(
-                [media(legado[a][atual]) - media(legado[a][referencia]) for a in nomes]
-            ),
-        }
+        equivalencias["consolidado_trunca_contra_soma_trunca"] = comparacao_agregados(
+            agregados["consolidado_e_trunca"], agregados["soma_e_trunca"]
+        )
+        equivalencias["consolidado_soma_cache_contra_consolidado"] = comparacao_agregados(
+            agregados["consolidado_soma_cache"], agregados["consolidado"]
+        )
 
     resultados_contrastes = []
     p_valores = {}
-    for indice, (atual, referencia) in enumerate(contrastes):
-        resultado = comparacao_celulas(atual, referencia)
+    for atual, referencia in contrastes:
+        resultado = comparacao_agregados(
+            agregados_celulas[atual], agregados_celulas[referencia]
+        )
         chave = f"{atual}__contra__{referencia}"
         p_valores[chave] = resultado["nll"]["p_bootstrap"]
         resultados_contrastes.append(
@@ -412,42 +487,13 @@ def analisar_modelo(
         chave = f"{resultado['celula']}__contra__{resultado['referencia']}"
         resultado["nll"]["holm"] = ajustados[chave]
 
+    referencia_r = resumo_agregado(agregados_celulas["s500_p2_w0.1"])
     return {
-        "artigos": len(set(artigos)),
-        "tokens": len(tokens),
-        "resumo_condicoes": resumo,
-        "primarias": primarias,
-        "equivalencias": equivalencias,
-        "celulas_parametros": [
-            {
-                **celula,
-                "nll_token": media(m["nll"] for m in metricas_celulas[celula["nome"]]),
-                "nll_legado_token": media(
-                    m["nll_legado"] for m in metricas_celulas[celula["nome"]]
-                ),
-                "fracao_unigrama": media(
-                    m["fracao_unigrama"] for m in metricas_celulas[celula["nome"]]
-                ),
-            }
-            for celula in celulas
-        ],
-        "contrastes_parametros": resultados_contrastes,
-        "diagnosticas_parametros": diagnosticas,
-    }
-
-
-def analisar(args: argparse.Namespace) -> int:
-    caches = {}
-    for modelo in ["v11", "v12"]:
-        meta, _, tokens, fim = ler_cache(getattr(args, f"cache_{modelo}"))
-        meta_cons = tokens_cons = None
-        caminho_cons = getattr(args, f"cache_consolidado_{modelo}")
-        if caminho_cons:
-            meta_cons, _, tokens_cons, _ = ler_cache(caminho_cons)
-        caches[modelo] = analisar_modelo(meta, tokens, meta_cons, tokens_cons)
-        caches[modelo]["fim_cache"] = fim
-        caches[modelo]["metadata_resumo"] = {
-            chave: meta.get(chave)
+        "artigos": len(artigos),
+        "tokens": tokens,
+        "fim_cache": fim,
+        "metadata_resumo": {
+            chave: metadata.get(chave)
             for chave in [
                 "versao_cache",
                 "ordem_clause",
@@ -457,14 +503,42 @@ def analisar(args: argparse.Namespace) -> int:
                 "contextos_table_clause",
                 "contextos_pending_clause",
             ]
-        }
+        },
+        "resumo_condicoes": {
+            nome: resumo_agregado(agregado) for nome, agregado in agregados.items()
+        },
+        "primarias": primarias,
+        "equivalencias": equivalencias,
+        "celulas_parametros": [
+            {**celula, **resumo_agregado(agregados_celulas[celula["nome"]])}
+            for celula in celulas
+        ],
+        "contrastes_parametros": resultados_contrastes,
+        "diagnosticas_parametros": {
+            nome: {
+                **resumo_agregado(agregado),
+                "delta_token_contra_R": resumo_agregado(agregado)["nll_token"]
+                - referencia_r["nll_token"],
+            }
+            for nome, agregado in agregados_diag.items()
+        },
+    }
+
+
+def analisar(args: argparse.Namespace) -> int:
+    caches = {}
+    for modelo in ["v11", "v12"]:
+        caches[modelo] = analisar_modelo(
+            getattr(args, f"cache_{modelo}"),
+            getattr(args, f"cache_consolidado_{modelo}"),
+        )
     estresse = None
     if args.cache_estresse_v11 and args.cache_estresse_v12:
         estresse = {}
         for modelo in ["v11", "v12"]:
-            meta, _, tokens, fim = ler_cache(getattr(args, f"cache_estresse_{modelo}"))
-            estresse[modelo] = analisar_modelo(meta, tokens, None, None)
-            estresse[modelo]["fim_cache"] = fim
+            estresse[modelo] = analisar_modelo(
+                getattr(args, f"cache_estresse_{modelo}"), None
+            )
     saida = {"primario": caches, "estresse": estresse}
     args.saida_json.parent.mkdir(parents=True, exist_ok=True)
     args.saida_json.write_text(

@@ -9,9 +9,8 @@ use amadeus::amadeus_m::ctx_table::Candidate;
 use amadeus::amadeus_m::shard::escrever_shard_registros;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use serde_json::json;
-use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -82,18 +81,6 @@ fn escrever_registro_bucket(
         w.write_all(&c.count().to_le_bytes())?;
     }
     Ok(())
-}
-
-fn ler_exato(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<bool> {
-    let mut lidos = 0;
-    while lidos < buf.len() {
-        let n = reader.read(&mut buf[lidos..])?;
-        if n == 0 {
-            return Ok(lidos == 0);
-        }
-        lidos += n;
-    }
-    Ok(true)
 }
 
 fn bytes_dir_shards(dir: &Path) -> u64 {
@@ -206,6 +193,7 @@ fn main() {
         std::process::exit(1);
     }
     let segundos_particao = inicio.elapsed().as_secs_f64();
+    drop(grammar);
 
     let mut contextos_depois = 0usize;
     let mut candidatos_depois = 0usize;
@@ -216,53 +204,58 @@ fn main() {
             eprintln!("erro ao abrir bucket: {e}");
             std::process::exit(1);
         });
-        let mut reader = BufReader::with_capacity(1 << 20, file);
-        let mut agregado: HashMap<u64, HashMap<u32, f64>> = HashMap::new();
-        loop {
-            let mut key_bytes = [0u8; 8];
-            match ler_exato(&mut reader, &mut key_bytes) {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(e) => {
-                    eprintln!("erro ao ler bucket: {e}");
-                    std::process::exit(1);
-                }
-            }
-            let key = u64::from_le_bytes(key_bytes);
-            let mut n_bytes = [0u8; 4];
-            if !ler_exato(&mut reader, &mut n_bytes).unwrap_or(false) {
+        let mut bytes = Vec::new();
+        if let Err(e) = std::io::Read::read_to_end(&mut BufReader::with_capacity(1 << 20, file), &mut bytes) {
+            eprintln!("erro ao ler bucket: {e}");
+            std::process::exit(1);
+        }
+        let mut pares: Vec<(u64, u32, f64)> = Vec::new();
+        let mut off = 0usize;
+        while off < bytes.len() {
+            if off + 12 > bytes.len() {
                 eprintln!("bucket truncado");
                 std::process::exit(1);
             }
-            let n = u32::from_le_bytes(n_bytes) as usize;
-            let entrada = agregado.entry(key).or_default();
+            let key = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+            let n = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap()) as usize;
+            off += 12;
+            if off + n * 8 > bytes.len() {
+                eprintln!("bucket truncado em candidato");
+                std::process::exit(1);
+            }
             for _ in 0..n {
-                let mut lex_bytes = [0u8; 4];
-                let mut cnt_bytes = [0u8; 4];
-                if !ler_exato(&mut reader, &mut lex_bytes).unwrap_or(false)
-                    || !ler_exato(&mut reader, &mut cnt_bytes).unwrap_or(false)
-                {
-                    eprintln!("bucket truncado em candidato");
-                    std::process::exit(1);
-                }
-                let lex = u32::from_le_bytes(lex_bytes);
-                let cnt = f32::from_le_bytes(cnt_bytes) as f64;
-                *entrada.entry(lex).or_insert(0.0) += cnt;
+                let lex = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+                let cnt = f32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap()) as f64;
+                pares.push((key, lex, cnt));
+                off += 8;
             }
         }
-        let mut registros: Vec<(u64, Vec<Candidate>)> = agregado
+        drop(bytes);
+        pares.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        let mut agregados: Vec<(u64, Vec<(u32, f64)>)> = Vec::new();
+        for (key, lex, cnt) in pares {
+            if agregados.last().map(|(k, _)| *k) != Some(key) {
+                agregados.push((key, Vec::new()));
+            }
+            let items = &mut agregados.last_mut().unwrap().1;
+            if let Some(ultimo) = items.last_mut().filter(|(l, _)| *l == lex) {
+                ultimo.1 += cnt;
+            } else {
+                items.push((lex, cnt));
+            }
+        }
+        let registros: Vec<(u64, Vec<Candidate>)> = agregados
             .into_iter()
-            .map(|(key, candidatos)| {
-                let mut pares: Vec<(u32, f64)> = candidatos.into_iter().collect();
-                pares.sort_unstable_by_key(|&(lex, _)| lex);
-                let items = pares
-                    .into_iter()
-                    .map(|(lex, cnt)| Candidate::new(lex, cnt as f32))
-                    .collect::<Vec<_>>();
-                (key, items)
+            .map(|(key, items)| {
+                (
+                    key,
+                    items
+                        .into_iter()
+                        .map(|(lex, cnt)| Candidate::new(lex, cnt as f32))
+                        .collect(),
+                )
             })
             .collect();
-        registros.sort_unstable_by_key(|&(key, _)| key);
         contextos_depois += registros.len();
         candidatos_depois += registros.iter().map(|(_, items)| items.len()).sum::<usize>();
         if !registros.is_empty() {
