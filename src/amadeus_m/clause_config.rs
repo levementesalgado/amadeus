@@ -1,9 +1,10 @@
 //! Opções clause compartilhadas por `gerar` e `chat`.
 //!
-//! Esta camada só prepara detecção e reversão da promoção. Os padrões
-//! científicos continuam históricos: soma desligada, truncamento
-//! desligado, peso de unigrama 0,10, support 500, poda 2 e escalas
-//! lambda 1, 1 e 1. Flags são aplicadas na ordem da linha de comando;
+//! Promoção camada 2: soma de fontes e truncamento de fronteira são
+//! o padrão em `gerar` e `chat`. Peso de unigrama 0,10, support 500,
+//! poda 2 e escalas lambda 1, 1 e 1 continuam históricos; parâmetros
+//! da finalista e consolidação recomendada ficam para camadas
+//! posteriores. Flags são aplicadas na ordem da linha de comando;
 //! uma flag explícita posterior vence `--legado-clause`, e
 //! `--legado-clause` posterior restaura o preset histórico.
 
@@ -30,8 +31,8 @@ pub struct OpcoesClause {
 impl Default for OpcoesClause {
     fn default() -> Self {
         Self {
-            soma_duplicatas_contexto: false,
-            trunca_fronteira_clausula: false,
+            soma_duplicatas_contexto: true,
+            trunca_fronteira_clausula: true,
             parametros_massa: ParametrosMassa::default(),
             escala_lambda_ordem1: 1.0,
             escala_lambda_ordem2: 1.0,
@@ -177,6 +178,20 @@ impl OpcoesClause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padrao_promove_soma_e_truncamento_sem_finalista() {
+        let opcoes = OpcoesClause::default();
+        assert!(opcoes.soma_duplicatas_contexto);
+        assert!(opcoes.trunca_fronteira_clausula);
+        assert_eq!(opcoes.origem_soma, "padrao");
+        assert_eq!(opcoes.origem_truncamento, "padrao");
+        // Parâmetros da finalista não entram nesta camada.
+        assert_eq!(opcoes.parametros_massa, ParametrosMassa::default());
+        assert_eq!(opcoes.escala_lambda_ordem1, 1.0);
+        assert_eq!(opcoes.escala_lambda_ordem2, 1.0);
+        assert_eq!(opcoes.escala_lambda_ordens3a9, 1.0);
+    }
 
     #[test]
     fn legado_e_flag_posterior_respeitam_ordem() {
