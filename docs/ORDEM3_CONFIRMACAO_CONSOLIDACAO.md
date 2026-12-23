@@ -1,6 +1,6 @@
 # Ordem 3 do AMADEUS: confirmação e consolidação
 
-Estado: pré-registro gravado antes das medições reais da Ordem 3.
+Estado: pré-registro gravado antes das medições reais da Ordem 3, com emenda de grade e multiplicidade também antes das medições.
 Pré-registro legível por máquina: `eval/ordem3_pre_registro.json`.
 Base: `main` em `c17bcd9391b3b73ecd3d50f530939a60497ec3e8`, depois do
 merge do PR 6. Nenhum padrão científico muda nesta ordem. Chave cega e
@@ -109,3 +109,7 @@ manifesto do corpus e split estão no pré-registro JSON. Comandos
 literais, ambiente, hashes antes e depois, brutos fora do Git com
 SHA-256, falhas e desvios entram na seção de resultados. Nenhum GGUF,
 shard, corpus ou pacote cego entra no PR.
+
+## Emenda antes das medições
+
+Revisão de suficiência do cache mostrou que poda 0, 0,5 e 0,9999 são a mesma célula sob o invariante do hapax quantizado, salvo candidato sub-hapax ainda não observado. Elas entram como checagem de identidade, não como células independentes. A grade secundária final tem 14 células e 13 contrastes: fatorial support 25, 100 e 500 com poda 0,9999 e 2; peso de unigrama 0,03 e 0,20 na base histórica e no centro support 100 com poda 0,9999; escalas de lambda ordem 1 menor e ordens altas maior nos dois centros, renormalizadas por faixa. Holm corrige os 13 contrastes por modelo. Célula material exige delta até -0,01 nos dois modelos, Holm abaixo de 0,05 nos dois e NLL legado na mesma direção. Finalista de geração é a célula material de menor delta médio entre modelos; se nenhuma for material, o centro é o finalista. Consolidado com truncamento contra soma com truncamento é equivalência secundária com margem absoluta 0,001.

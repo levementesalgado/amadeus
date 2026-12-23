@@ -1,1 +1,211 @@
-{"artefatos":{"corpus_manifest_sha256":"2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0","split_sha256":"e9248d8e502882285e16a2c400dccaa98cf1cf56142da9607eeeafa3d3e1f9ec","v11_gguf_sha256":"ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50","v12_gguf_sha256":"a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514"},"base_main":"c17bcd9391b3b73ecd3d50f530939a60497ec3e8","comparacoes_primarias":["soma_fontes_consulta contra baseline","soma_e_trunca_fronteira contra soma_fontes_consulta","consolidado_offline contra soma_fontes_consulta como equivalencia"],"condicoes_primarias":["baseline_historico","soma_fontes_consulta","consolidado_offline","soma_e_trunca_fronteira","consolidado_e_trunca_fronteira"],"consolidacao":{"custos":["tempo de parede e RSS da consolidacao","bytes de shards antes e depois","contextos e candidatos antes e depois","tempo de carga e geracao","indice em RAM quando exposto"],"fontes":"pending, todos os shards clause canonicos e table do GGUF","saida":"diretorio novo fora do Git, uma chave por registro consolidado, candidatos somados por lex e requantizados no formato v3","seguranca":"nunca sobrescrever shards originais; recusar saida igual a entrada ou nao vazia sem flag explicita da ferramenta"},"criterios":{"custo_bloqueio":"tempo mediano de geracao mais que 3 vezes baseline bloqueia recomendacao de padrao sem otimizacao","equivalencia_consolidacao":"delta absoluto consolidado contra soma menor ou igual a 0.001 e sem perda sistematica nas guardas","parametro_material":"ganho de pelo menos 0.01 contra historico sob soma e truncamento nos dois modelos, com IC por artigo excluindo zero","promocao":"nenhum padrao muda nesta ordem; relatorio deve dizer se evidencia ja basta para propor promocao em decisao separada ou se falta julgamento humano/confirmatario limpo","replicacao_material":"soma contra baseline delta menor ou igual a -0.05, IC excluindo zero apos Holm, mesma direcao nos dois modelos","truncamento_material":"soma e truncamento contra soma delta menor ou igual a -0.01 nos dois modelos"},"data":"2026-12-22","endpoint_primario":"delta pareado de NLL do token ouro na distribuicao clause crua sem GRAPH, media por artigo, bootstrap por artigo 10000 reamostragens seed 20261223, Holm nas comparacoes primarias por modelo","escopo":"somente cubo clause, cache held-out, consolidacao offline de shards clause e guardas de geracao","geracao":{"condicoes":["baseline_original","soma_original","consolidado","soma_e_trunca_original","consolidado_e_trunca"],"controle_negativo":"SNN pura baseline e soma, seed 7","explore":0.0,"limite":"metrica automatica nao prova coerencia nem substitui julgamento humano","metricas":["tempo parede","massa unigrama e ordens","entropia","distinct 1 a 4","loop 4","taxa numero, pontuacao, markup e codigo","frases e palavras por frase","falhas","textos pareados"],"modo_primario":"--ctx 1.0","n":60,"prompts":"12 prompts de desenvolvimento e 6 sondas das ordens anteriores","seeds":[7,101,1009]},"grade_parametros":{"base":"soma_e_trunca_fronteira com peso_unigrama 0.10, support 500, poda 2, lambdas historicos","escala_lambda":[{"nome":"historica","ordem1":1.0,"ordem2":1.0,"ordens3a9":1.0},{"nome":"ordem1_menor","ordem1":0.75,"ordem2":1.0,"ordens3a9":1.0},{"nome":"ordem1_maior","ordem1":1.25,"ordem2":1.0,"ordens3a9":1.0},{"nome":"ordens_altas_menor","ordem1":1.0,"ordem2":0.5,"ordens3a9":0.5},{"nome":"ordens_altas_maior","ordem1":1.0,"ordem2":2.0,"ordens3a9":2.0}],"familia":"secundaria, sem promocao automatica","fatorial_support_poda":{"poda_minima":[0,0.5,0.9999,2],"support_minimo":[100,250,500,1000]},"peso_unigrama":[0.03,0.1,0.2],"regra":"variar um eixo por vez a partir da base, mais fatorial support x poda; reportar todas as celulas, sem escolher vencedor por geracao"},"hipoteses":[{"afirmacao":"Somar pending, shards e table melhora NLL em artigos held-out nao usados nas Ordens 1 e 2.","id":"H1_replicacao_soma","negativo":"Delta maior que -0.01 em qualquer modelo ou IC cruzando zero refuta replicacao material neste recorte.","previsao":"Delta menor ou igual a -0.05 nats/token nos dois modelos, IC bootstrap por artigo excluindo zero apos Holm."},{"afirmacao":"Consolidar offline todas as fontes clause em shards unicos por chave reproduz a soma em consulta.","id":"H2_consolidacao_equivalente","negativo":"Delta absoluto maior que 0.005, perda sistematica de candidatos ou custo maior sem ganho de disco/RAM refuta equivalencia pratica.","previsao":"Delta absoluto de NLL entre consolidado e soma em consulta menor ou igual a 0.001, textos de geracao pareados iguais ou divergencia explicada somente por requantizacao, e custo de consulta menor ou comparavel."},{"afirmacao":"Truncar ordens que atravessam fronteira de clausula melhora NLL alem da soma de fontes.","id":"H3_truncamento_fronteira","negativo":"Ganho menor que 0.002 ou direcao oposta entre modelos nao justifica flag como candidata a padrao.","previsao":"Soma e truncamento melhora soma sozinha em pelo menos 0.01 nats/token nos dois modelos."},{"afirmacao":"Support, poda, peso de unigrama e escala de lambdas otimos sob soma parcial nao sao necessariamente otimos sob soma corrigida.","id":"H4_parametros_sob_soma","negativo":"Nenhuma celula fora do historico ganha 0.01 nos dois modelos; parametros historicos ficam sem proposta de troca.","previsao":"Grade enxuta encontra celula com ganho material de pelo menos 0.01 contra parametros historicos sob soma e truncamento, ou confirma historicos como competitivos."}],"intervencoes_opt_in":{"cache":"cache v3 com mantidos por limiares de poda para baseline e soma","consolidacao":"binario offline separado, nao altera modelo nem padrao","trunca_fronteira":"--trunca-fronteira-clausula em gerar e chat, somente clause, desligado preserva historico"},"pergunta":"O ganho de somar fontes da Ordem 2 replica em artigos held-out nao usados nas Ordens 1 e 2, consolidacao offline reproduz a soma em consulta, truncamento de fronteira adiciona ganho, e quais parametros de massa vencem sob soma corrigida?","proibicoes":["nao abrir chave cega","nao usar amostras cegas","nao retreinar","nao trocar chave","nao trocar padrao","nao apagar resultado negativo","nao versionar GGUF, shards, corpus ou pacote cego","nao sobrescrever artefatos originais"],"recorte":{"compilacao":"somente inventario persistido, OOV como fronteira de segmento, sem criar id novo","estresse_secundario":{"artigos":48,"fonte":"secao wiki_excluidos_filtro, documentos nao treinados e nao usados nas bandas, mas excluidos por tamanho ou filtro de portugues","limite":"vies forte de selecao; serve como estresse fora da distribuicao, nao como endpoint primario nem prova de generalizacao.","seed_selecao":20261223,"teto_tokens_brutos_artigo":1500},"primario":{"artigos":96,"fonte":"secao wiki_held_out do split-mistura-v7, excluindo os 48 artigos das Ordens 1 e 2","limite":"nao e recorte limpo: os 570 held-out estimaram lambdas por faixa na fase 7.5 e inventario persistido pode conter formas held-out. E replicacao em artigos novos para as ordens, nao independencia completa.","seed_selecao":20261223,"selecao":"ordenar por sha256(seed, nome) e tomar os primeiros 96 apos excluir lista Ordem 1/2","teto_tokens_brutos_artigo":1500}},"versao":1}
+{
+  "artefatos": {
+    "corpus_manifest_sha256": "2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0",
+    "split_sha256": "e9248d8e502882285e16a2c400dccaa98cf1cf56142da9607eeeafa3d3e1f9ec",
+    "v11_gguf_sha256": "ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50",
+    "v12_gguf_sha256": "a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514"
+  },
+  "base_main": "c17bcd9391b3b73ecd3d50f530939a60497ec3e8",
+  "comparacoes_primarias": [
+    "soma_fontes_consulta contra baseline",
+    "soma_e_trunca_fronteira contra soma_fontes_consulta",
+    "consolidado_offline contra soma_fontes_consulta como equivalencia"
+  ],
+  "condicoes_primarias": [
+    "baseline_historico",
+    "soma_fontes_consulta",
+    "consolidado_offline",
+    "soma_e_trunca_fronteira",
+    "consolidado_e_trunca_fronteira"
+  ],
+  "consolidacao": {
+    "custos": [
+      "tempo de parede e RSS da consolidacao",
+      "bytes de shards antes e depois",
+      "contextos e candidatos antes e depois",
+      "tempo de carga e geracao",
+      "indice em RAM quando exposto"
+    ],
+    "fontes": "pending, todos os shards clause canonicos e table do GGUF",
+    "saida": "diretorio novo fora do Git, uma chave por registro consolidado, candidatos somados por lex e requantizados no formato v3",
+    "seguranca": "nunca sobrescrever shards originais; recusar saida igual a entrada ou nao vazia sem flag explicita da ferramenta"
+  },
+  "criterios": {
+    "custo_bloqueio": "tempo mediano de geracao mais que 3 vezes baseline bloqueia recomendacao de padrao sem otimizacao",
+    "equivalencia_consolidacao": "delta absoluto consolidado contra soma menor ou igual a 0.001 e sem perda sistematica nas guardas",
+    "parametro_material": "ganho de pelo menos 0.01 contra historico sob soma e truncamento nos dois modelos, com IC por artigo excluindo zero",
+    "promocao": "nenhum padrao muda nesta ordem; relatorio deve dizer se evidencia ja basta para propor promocao em decisao separada ou se falta julgamento humano/confirmatario limpo",
+    "replicacao_material": "soma contra baseline delta menor ou igual a -0.05, IC excluindo zero apos Holm, mesma direcao nos dois modelos",
+    "truncamento_material": "soma e truncamento contra soma delta menor ou igual a -0.01 nos dois modelos"
+  },
+  "data": "2026-12-22",
+  "endpoint_primario": "delta pareado de NLL do token ouro na distribuicao clause crua sem GRAPH, media por artigo, bootstrap por artigo 10000 reamostragens seed 20261223, Holm nas comparacoes primarias por modelo",
+  "escopo": "somente cubo clause, cache held-out, consolidacao offline de shards clause e guardas de geracao",
+  "geracao": {
+    "condicoes": [
+      "baseline_original",
+      "soma_original",
+      "consolidado",
+      "soma_e_trunca_original",
+      "consolidado_e_trunca"
+    ],
+    "controle_negativo": "SNN pura baseline e soma, seed 7",
+    "explore": 0.0,
+    "limite": "metrica automatica nao prova coerencia nem substitui julgamento humano",
+    "metricas": [
+      "tempo parede",
+      "massa unigrama e ordens",
+      "entropia",
+      "distinct 1 a 4",
+      "loop 4",
+      "taxa numero, pontuacao, markup e codigo",
+      "frases e palavras por frase",
+      "falhas",
+      "textos pareados"
+    ],
+    "modo_primario": "--ctx 1.0",
+    "n": 60,
+    "prompts": "12 prompts de desenvolvimento e 6 sondas das ordens anteriores",
+    "seeds": [
+      7,
+      101,
+      1009
+    ]
+  },
+  "grade_parametros": {
+    "base": "soma_e_trunca_fronteira com peso_unigrama 0.10, support 500, poda 2, lambdas historicos",
+    "escala_lambda": [
+      {
+        "nome": "historica",
+        "ordem1": 1.0,
+        "ordem2": 1.0,
+        "ordens3a9": 1.0
+      },
+      {
+        "nome": "ordem1_menor",
+        "ordem1": 0.75,
+        "ordem2": 1.0,
+        "ordens3a9": 1.0
+      },
+      {
+        "nome": "ordem1_maior",
+        "ordem1": 1.25,
+        "ordem2": 1.0,
+        "ordens3a9": 1.0
+      },
+      {
+        "nome": "ordens_altas_menor",
+        "ordem1": 1.0,
+        "ordem2": 0.5,
+        "ordens3a9": 0.5
+      },
+      {
+        "nome": "ordens_altas_maior",
+        "ordem1": 1.0,
+        "ordem2": 2.0,
+        "ordens3a9": 2.0
+      }
+    ],
+    "familia": "secundaria, sem promocao automatica",
+    "fatorial_support_poda": {
+      "poda_minima": [
+        0,
+        0.5,
+        0.9999,
+        2
+      ],
+      "support_minimo": [
+        100,
+        250,
+        500,
+        1000
+      ]
+    },
+    "peso_unigrama": [
+      0.03,
+      0.1,
+      0.2
+    ],
+    "regra": "variar um eixo por vez a partir da base, mais fatorial support x poda; reportar todas as celulas, sem escolher vencedor por geracao"
+  },
+  "hipoteses": [
+    {
+      "afirmacao": "Somar pending, shards e table melhora NLL em artigos held-out nao usados nas Ordens 1 e 2.",
+      "id": "H1_replicacao_soma",
+      "negativo": "Delta maior que -0.01 em qualquer modelo ou IC cruzando zero refuta replicacao material neste recorte.",
+      "previsao": "Delta menor ou igual a -0.05 nats/token nos dois modelos, IC bootstrap por artigo excluindo zero apos Holm."
+    },
+    {
+      "afirmacao": "Consolidar offline todas as fontes clause em shards unicos por chave reproduz a soma em consulta.",
+      "id": "H2_consolidacao_equivalente",
+      "negativo": "Delta absoluto maior que 0.005, perda sistematica de candidatos ou custo maior sem ganho de disco/RAM refuta equivalencia pratica.",
+      "previsao": "Delta absoluto de NLL entre consolidado e soma em consulta menor ou igual a 0.001, textos de geracao pareados iguais ou divergencia explicada somente por requantizacao, e custo de consulta menor ou comparavel."
+    },
+    {
+      "afirmacao": "Truncar ordens que atravessam fronteira de clausula melhora NLL alem da soma de fontes.",
+      "id": "H3_truncamento_fronteira",
+      "negativo": "Ganho menor que 0.002 ou direcao oposta entre modelos nao justifica flag como candidata a padrao.",
+      "previsao": "Soma e truncamento melhora soma sozinha em pelo menos 0.01 nats/token nos dois modelos."
+    },
+    {
+      "afirmacao": "Support, poda, peso de unigrama e escala de lambdas otimos sob soma parcial nao sao necessariamente otimos sob soma corrigida.",
+      "id": "H4_parametros_sob_soma",
+      "negativo": "Nenhuma celula fora do historico ganha 0.01 nos dois modelos; parametros historicos ficam sem proposta de troca.",
+      "previsao": "Grade enxuta encontra celula com ganho material de pelo menos 0.01 contra parametros historicos sob soma e truncamento, ou confirma historicos como competitivos."
+    }
+  ],
+  "intervencoes_opt_in": {
+    "cache": "cache v3 com mantidos por limiares de poda para baseline e soma",
+    "consolidacao": "binario offline separado, nao altera modelo nem padrao",
+    "trunca_fronteira": "--trunca-fronteira-clausula em gerar e chat, somente clause, desligado preserva historico"
+  },
+  "pergunta": "O ganho de somar fontes da Ordem 2 replica em artigos held-out nao usados nas Ordens 1 e 2, consolidacao offline reproduz a soma em consulta, truncamento de fronteira adiciona ganho, e quais parametros de massa vencem sob soma corrigida?",
+  "proibicoes": [
+    "nao abrir chave cega",
+    "nao usar amostras cegas",
+    "nao retreinar",
+    "nao trocar chave",
+    "nao trocar padrao",
+    "nao apagar resultado negativo",
+    "nao versionar GGUF, shards, corpus ou pacote cego",
+    "nao sobrescrever artefatos originais"
+  ],
+  "recorte": {
+    "compilacao": "somente inventario persistido, OOV como fronteira de segmento, sem criar id novo",
+    "estresse_secundario": {
+      "artigos": 48,
+      "fonte": "secao wiki_excluidos_filtro, documentos nao treinados e nao usados nas bandas, mas excluidos por tamanho ou filtro de portugues",
+      "limite": "vies forte de selecao; serve como estresse fora da distribuicao, nao como endpoint primario nem prova de generalizacao.",
+      "seed_selecao": 20261223,
+      "teto_tokens_brutos_artigo": 1500
+    },
+    "primario": {
+      "artigos": 96,
+      "fonte": "secao wiki_held_out do split-mistura-v7, excluindo os 48 artigos das Ordens 1 e 2",
+      "limite": "nao e recorte limpo: os 570 held-out estimaram lambdas por faixa na fase 7.5 e inventario persistido pode conter formas held-out. E replicacao em artigos novos para as ordens, nao independencia completa.",
+      "seed_selecao": 20261223,
+      "selecao": "ordenar por sha256(seed, nome) e tomar os primeiros 96 apos excluir lista Ordem 1/2",
+      "teto_tokens_brutos_artigo": 1500
+    }
+  },
+  "versao": 1,
+  "emenda_antes_medicoes": {
+    "data": "2026-12-22",
+    "motivo": "revisao de suficiencia do cache e multiplicidade antes de qualquer medicao real da Ordem 3",
+    "grade_parametros": {
+      "base_R": "soma_e_trunca support 500 poda 2 peso 0.10 lambda historico",
+      "centro_C": "soma_e_trunca support 100 poda 0.9999 peso 0.10 lambda historico",
+      "eixo_A": "support 25,100,500 x poda 0.9999,2",
+      "eixo_B": "peso unigrama 0.03,0.20 em R e C",
+      "eixo_C": "escalas lambda ordem1_menor g1=0.75 e altas_maior g2=g3a9=2 em R e C, renormalizadas por faixa",
+      "celulas_familia": 14,
+      "contrastes": 13,
+      "diagnosticas": "poda 0 e 0.5 identidade, support 5 e 1000, escalas opostas em R, R/C sem truncamento",
+      "multiplicidade": "Holm nos 13 contrastes secundarios por modelo",
+      "material": "delta <= -0.01 nos dois modelos, Holm <0.05 nos dois, NLL legado mesma direcao",
+      "finalista_geracao": "celula material de menor delta medio entre modelos; se nenhuma material, centro C; escala lambda tem flag opt-in"
+    },
+    "equivalencia_secundaria": "consolidado_e_trunca contra soma_e_trunca, margem absoluta 0.001",
+    "cache_v3": "mantidos por limiares 0, 0.5, 0.9999 e 2 para baseline e soma; poda 0, 0.5 e 0.9999 tratadas como identidade esperada, nao celulas independentes"
+  }
+}

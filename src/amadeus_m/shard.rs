@@ -259,6 +259,35 @@ impl Shard {
         }
     }
 
+    fn para_cada_registro<F: FnMut(CtxKey, &[Candidate], f32)>(&mut self, mut f: F) {
+        let mut off = 20usize;
+        for _ in 0..self.n_ctx {
+            let Some(key) = read_u64(&self.data, off) else { break };
+            let Some(sum) = read_f32(&self.data, off + 8) else { break };
+            let Some(n) = read_u32(&self.data, off + 12).map(|v| v as usize) else { break };
+            let start = off + 16;
+            if self.version == 3 {
+                let Some(items) = self.data.get(start..start + n * 6)
+                    .and_then(|bytes| bytemuck::try_cast_slice::<u8, Candidate>(bytes).ok())
+                else { break };
+                // Copia para nao manter borrow do mmap durante callback.
+                let items = items.to_vec();
+                f(key, &items, sum);
+                off = start + n * 6;
+            } else {
+                let Some(bytes) = self.data.get(start..start + n * 8) else { break };
+                let items: Vec<Candidate> = bytes.chunks_exact(8).map(|chunk| {
+                    Candidate::new(
+                        u32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+                        f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+                    )
+                }).collect();
+                f(key, &items, sum);
+                off = start + n * 8;
+            }
+        }
+    }
+
     fn index_bytes(&self) -> usize {
         self.index.bytes()
     }
@@ -288,6 +317,33 @@ fn write_shard(
             let (lex, q) = (c.lex, c.cnt);
             w.write_all(&lex.to_le_bytes())?;
             w.write_all(&q.to_le_bytes())?;
+        }
+    }
+    w.flush()
+}
+
+/// Escreve shard v3 a partir de registros já consolidados e ordenados por
+/// chave. Candidatos de cada registro devem estar ordenados por lexema.
+pub fn escrever_shard_registros(
+    path: &Path,
+    registros: &[(CtxKey, Vec<Candidate>)],
+    total_lex: f32,
+) -> std::io::Result<()> {
+    let file = File::create(path)?;
+    let mut w = BufWriter::with_capacity(1 << 20, file);
+    let n_cand: usize = registros.iter().map(|(_, items)| items.len()).sum();
+    w.write_all(MAGIC_V3)?;
+    w.write_all(&(registros.len() as u32).to_le_bytes())?;
+    w.write_all(&(n_cand as u32).to_le_bytes())?;
+    w.write_all(&total_lex.to_le_bytes())?;
+    for (key, items) in registros {
+        let sum: f32 = items.iter().map(|c| c.count()).sum();
+        w.write_all(&key.to_le_bytes())?;
+        w.write_all(&sum.to_le_bytes())?;
+        w.write_all(&(items.len() as u32).to_le_bytes())?;
+        for c in items {
+            w.write_all(&c.lex.to_le_bytes())?;
+            w.write_all(&c.cnt.to_le_bytes())?;
         }
     }
     w.flush()
@@ -432,6 +488,20 @@ impl ShardStore {
             }
         }
         fontes
+    }
+
+    /// Visita todos os registros de todos os shards, em ordem de arquivo.
+    /// Ferramenta offline de consolidação; consulta histórica não usa isto.
+    pub fn para_cada_registro<F: FnMut(CtxKey, &[Candidate], f32)>(&mut self, mut f: F) {
+        for shard in &mut self.shards {
+            shard.para_cada_registro(&mut f);
+        }
+    }
+
+    pub fn candidate_count(&mut self) -> usize {
+        let mut total = 0usize;
+        self.para_cada_registro(|_, items, _| total += items.len());
+        total
     }
 
     /// Total de contextos indexados (sem mmap). Só para métricas.

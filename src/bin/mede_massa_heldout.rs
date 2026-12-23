@@ -1,4 +1,4 @@
-//! Cache de massa held-out para as Ordens 1 e 2.
+//! Cache de massa held-out para as Ordens 1, 2 e 3.
 //!
 //! Lê artigos já selecionados pelo orquestrador, compila somente formas
 //! presentes no inventário persistido do GGUF e grava agregados por token
@@ -209,7 +209,9 @@ fn fechar_segmento(
                     ordem.ouro_so_fonte_posterior,
                     ordem.ouro_so_table,
                     ordem.table_tem_chave,
-                    ordem.pending_tem_chave
+                    ordem.pending_tem_chave,
+                    ordem.mantidos_limiares,
+                    ordem.mantidos_limiares_somado
                 ])
             })
             .collect();
@@ -305,7 +307,8 @@ fn main() {
     };
     let metadata = json!({
         "tipo": "metadata",
-        "versao_cache": 2,
+        "versao_cache": 3,
+        "limiares_poda_cache": [0.0, 0.5, 0.9999, 2.0],
         "modelo": cfg.modelo,
         "shards": cfg.shards,
         "corpus_dir": cfg.corpus_dir.to_string_lossy(),
