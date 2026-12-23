@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use crate::amadeus_m::compact::{chave, CtxKey, FxHashMap};
 use crate::amadeus_m::ctx_table::{merge_sorted, Candidate, CandsView, CtxTable};
 use crate::amadeus_m::token7::{Token7, CLASS_PONTUACAO};
@@ -240,6 +240,10 @@ pub struct HyperCube {
     /// Ordem 3 opt-in: ignora ordens cujo contexto atravessa fronteira de
     /// cláusula. Desligado preserva histórico. Só deve ser ligado no clause.
     pub trunca_fronteira_clausula: bool,
+    /// Lexemas de pontuacao de fronteira conhecidos pelo binario. Tokens
+    /// gerados podem ter morph amostrado incompativel e punct zerado;
+    /// sem esta lista a flag de truncamento nao enxergaria a fronteira.
+    pub lex_pontuacao_fronteira: HashSet<u32>,
 }
 
 /// Diagnóstico de massa da distribuição crua do CUBO, antes da
@@ -359,6 +363,7 @@ impl HyperCube {
             top_p: 0.0,
             soma_duplicatas_contexto: false,
             trunca_fronteira_clausula: false,
+            lex_pontuacao_fronteira: HashSet::new(),
             freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
         }
     }
@@ -1188,7 +1193,9 @@ impl HyperCube {
         }
         let mut distancia = history.len();
         for (i, token) in history.iter().enumerate() {
-            if token.morph_class() == CLASS_PONTUACAO && (1..=4).contains(&token.punct) {
+            if self.lex_pontuacao_fronteira.contains(&token.lex)
+                || (token.morph_class() == CLASS_PONTUACAO && (1..=4).contains(&token.punct))
+            {
                 distancia = history.len() - (i + 1);
             }
         }
@@ -1993,6 +2000,12 @@ mod tests_otimizacao {
         assert_eq!(cube.ordem_maxima_fronteira(&history), 3);
         cube.trunca_fronteira_clausula = true;
         assert_eq!(cube.ordem_maxima_fronteira(&history), 1);
+        let mut pont_gerada = Token7::new(99, 0);
+        pont_gerada.punct = 0;
+        let history_gerada = [Token7::new(10, 0), pont_gerada, Token7::new(20, 0)];
+        assert_eq!(cube.ordem_maxima_fronteira(&history_gerada), 3);
+        cube.lex_pontuacao_fronteira.insert(99);
+        assert_eq!(cube.ordem_maxima_fronteira(&history_gerada), 1);
         let cache = cube.cache_massa_token(&history, &[0, 0, 0], 30, 30.0);
         assert_eq!(cache.ordens.len(), 3);
     }
