@@ -473,7 +473,8 @@ impl HyperCube {
                 // Fontes da mesma chave, para medir sombreamento C4.
                 let chave_ctx = chave(&ctx);
                 let mut merged: HashMap<u32, f64> = HashMap::new();
-                let mut fontes: Vec<(String, Option<usize>, Vec<(u32, f32)>)> = Vec::new();
+                type FonteChave = (String, Option<usize>, Vec<(u32, f32)>);
+                let mut fontes: Vec<FonteChave> = Vec::new();
                 if let Some(view) = self.pending.get(chave_ctx) {
                     fontes.push(("pending".into(), None, view.items.iter().map(|c| (c.lex, c.count())).collect()));
                 }
