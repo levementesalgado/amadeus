@@ -36,7 +36,7 @@ def coletar(args):
                     cmd = [args.bin, "--modelo", str(regen/"training"/f"wikipedia_{modelo}.gguf"),
                            "--shards", str(regen/"promocao-consolidacao"/f"consolidado-{modelo}"),
                            *flags, "--ctx", "1.0", "--continuar", "--reset-geracao",
-                           "--diagnostico-mecanismo", "--n", "60", "--reps", str(reps), "--seed", "7", p["prompt"]]
+                           "--n", "60", "--reps", str(reps), "--seed", "7", p["prompt"]]
                     tarefas.append((conjunto, modelo, nome, reps, conds, p, cmd))
     def rodar(t):
         conjunto, modelo, nome, reps, conds, p, cmd = t
