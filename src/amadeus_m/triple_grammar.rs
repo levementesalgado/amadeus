@@ -3425,15 +3425,33 @@ impl TripleGrammar {
         let ctx_count = self.hier.clause.table.len();
         if let Some(dir) = self.shard_dir.clone().map(std::path::PathBuf::from) {
             if dir.is_dir() {
+                // Manifesto consolidado é contrato de formato: schema,
+                // contagens e hash do GGUF divergentes são erro claro,
+                // nunca WARN com fallback para leitura legada, porque
+                // fallback somaria pending e table já embutidos.
+                let manifesto = crate::amadeus_m::shard::ler_manifesto_consolidado(&dir)?;
+                if let Some(manifesto) = &manifesto {
+                    manifesto.validar_modelo(std::path::Path::new(path))?;
+                }
                 match self.hier.clause.attach_shards(&dir) {
                     Ok(n) if n > 0 => eprintln!(
-                        "  CUBO clause: {n} contextos anexados de {} (+{ctx_count} no blob)",
-                        dir.display()
+                        "  CUBO clause: {n} contextos anexados de {} (+{ctx_count} no blob{})",
+                        dir.display(),
+                        if manifesto.is_some() {
+                            "; consolidado com marcador, pending/table não somam de novo"
+                        } else {
+                            ""
+                        }
                     ),
                     Ok(_) => {}
+                    Err(e) if manifesto.is_some() => return Err(e),
                     Err(e) => eprintln!("  WARN: shards em {}: {e}", dir.display()),
                 }
-                if self.hier_shards_opt_in {
+                if self.hier_shards_opt_in && manifesto.is_some() {
+                    eprintln!(
+                        "  aviso: --hier-shards ignorado em consolidado com marcador; prefixados não são declarados pelo manifesto clause"
+                    );
+                } else if self.hier_shards_opt_in {
                     for (nome, cube) in [
                         ("sentence", &mut self.hier.sentence),
                         ("paragraph", &mut self.hier.paragraph),
@@ -3456,6 +3474,24 @@ impl TripleGrammar {
         // houver shards. O blob é ~97% do arquivo e vira ~2,9 GB de HashMap
         // em RAM; com spill, fica em disco e o acesso passa por mmap. O limiar
         // evita o custo de disco para modelos pequenos.
+        if self.shard_dir.is_none() && ctx_count >= SPILL_MIN_CTX {
+            let stem = std::path::Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "modelo".into());
+            let dir_padrao = std::path::PathBuf::from(format!("{stem}_shards"));
+            if dir_padrao.is_dir()
+                && crate::amadeus_m::shard::ler_manifesto_consolidado(&dir_padrao)?.is_some()
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "consolidado com marcador no diretório padrão {}; passe --shards explícito para anexar, migração para spill não vai sobrescrever",
+                        dir_padrao.display()
+                    ),
+                ));
+            }
+        }
         if self.hier.clause.shards.is_none() && ctx_count >= SPILL_MIN_CTX {
             let dir = self
                 .shard_dir

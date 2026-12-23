@@ -15,7 +15,7 @@ use amadeus::amadeus_m::compiler::guess_class;
 use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::syntax::assign_dependencies;
 use amadeus::amadeus_m::token7::{morph_from_class, Token7};
-use amadeus::amadeus_m::hypercube::ParametrosMassa;
+use amadeus::amadeus_m::clause_config::OpcoesClause;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::io::{BufRead, IsTerminal, Write};
 use std::time::Instant;
@@ -49,12 +49,7 @@ struct Cfg {
     explore_t2: Option<f32>,
     explore_t3: Option<f32>,
     explore_snn: Option<f32>,
-    parametros_massa: ParametrosMassa,
-    soma_duplicatas_contexto: bool,
-    trunca_fronteira_clausula: bool,
-    escala_lambda_ordem1: f32,
-    escala_lambda_ordem2: f32,
-    escala_lambda_ordens3a9: f32,
+    clause: OpcoesClause,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
     instruct: Option<String>,
@@ -107,12 +102,7 @@ fn parse_args() -> Cfg {
         explore_t2: None,
         explore_t3: None,
         explore_snn: None,
-        parametros_massa: ParametrosMassa::default(),
-        soma_duplicatas_contexto: false,
-        trunca_fronteira_clausula: false,
-        escala_lambda_ordem1: 1.0,
-        escala_lambda_ordem2: 1.0,
-        escala_lambda_ordens3a9: 1.0,
+        clause: OpcoesClause::default(),
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
     };
@@ -137,11 +127,14 @@ fn parse_args() -> Cfg {
             "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
             "--reset-geracao" => cfg.reset_geracao = true,
             "--hier-shards" => cfg.hier_shards = true,
-            "--soma-duplicatas-contexto" => cfg.soma_duplicatas_contexto = true,
-            "--trunca-fronteira-clausula" => cfg.trunca_fronteira_clausula = true,
-            "--escala-lambda-ordem1" => cfg.escala_lambda_ordem1 = parse_parametro("--escala-lambda-ordem1", &valor(&args, &mut i, "--escala-lambda-ordem1")),
-            "--escala-lambda-ordem2" => cfg.escala_lambda_ordem2 = parse_parametro("--escala-lambda-ordem2", &valor(&args, &mut i, "--escala-lambda-ordem2")),
-            "--escala-lambda-ordens3a9" => cfg.escala_lambda_ordens3a9 = parse_parametro("--escala-lambda-ordens3a9", &valor(&args, &mut i, "--escala-lambda-ordens3a9")),
+            "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
+            "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
+            "--trunca-fronteira-clausula" => cfg.clause.ligar_truncamento(),
+            "--sem-trunca-fronteira-clausula" => cfg.clause.desligar_truncamento(),
+            "--legado-clause" => cfg.clause.aplicar_legado(),
+            "--escala-lambda-ordem1" => cfg.clause.definir_escala_lambda_ordem1(parse_parametro("--escala-lambda-ordem1", &valor(&args, &mut i, "--escala-lambda-ordem1"))),
+            "--escala-lambda-ordem2" => cfg.clause.definir_escala_lambda_ordem2(parse_parametro("--escala-lambda-ordem2", &valor(&args, &mut i, "--escala-lambda-ordem2"))),
+            "--escala-lambda-ordens3a9" => cfg.clause.definir_escala_lambda_ordens3a9(parse_parametro("--escala-lambda-ordens3a9", &valor(&args, &mut i, "--escala-lambda-ordens3a9"))),
             "--temp-cubo" => cfg.temp_cubo = valor(&args, &mut i, "--temp-cubo").parse().ok(),
             "--temp-t2" => cfg.temp_t2 = valor(&args, &mut i, "--temp-t2").parse().ok(),
             "--temp-t3" => cfg.temp_t3 = valor(&args, &mut i, "--temp-t3").parse().ok(),
@@ -150,9 +143,9 @@ fn parse_args() -> Cfg {
             "--explore-t2" => cfg.explore_t2 = valor(&args, &mut i, "--explore-t2").parse().ok(),
             "--explore-t3" => cfg.explore_t3 = valor(&args, &mut i, "--explore-t3").parse().ok(),
             "--explore-snn" => cfg.explore_snn = valor(&args, &mut i, "--explore-snn").parse().ok(),
-            "--peso-unigrama" => cfg.parametros_massa.unigram_weight = Some(parse_parametro("--peso-unigrama", &valor(&args, &mut i, "--peso-unigrama"))),
-            "--support-minimo" => cfg.parametros_massa.min_support = Some(parse_parametro("--support-minimo", &valor(&args, &mut i, "--support-minimo"))),
-            "--poda-minima" => cfg.parametros_massa.min_cand_count = Some(parse_parametro("--poda-minima", &valor(&args, &mut i, "--poda-minima"))),
+            "--peso-unigrama" => cfg.clause.definir_peso_unigrama(parse_parametro("--peso-unigrama", &valor(&args, &mut i, "--peso-unigrama"))),
+            "--support-minimo" => cfg.clause.definir_support_minimo(parse_parametro("--support-minimo", &valor(&args, &mut i, "--support-minimo"))),
+            "--poda-minima" => cfg.clause.definir_poda_minima(parse_parametro("--poda-minima", &valor(&args, &mut i, "--poda-minima"))),
             "--instruct" => cfg.instruct = Some(valor(&args, &mut i, "--instruct")),
             "--sem-snn" => cfg.sem_snn = true,
             "--dois-fases" => cfg.dois_fases = true,
@@ -167,7 +160,9 @@ fn parse_args() -> Cfg {
                      \x20     [--temp-cubo T] [--temp-t2 T] [--temp-t3 T] [--temp-coesao T]\n\
                      \x20     [--explore-cubo E] [--explore-t2 E] [--explore-t3 E] [--explore-snn E]\n\
                      \x20     [--peso-unigrama W] [--support-minimo S] [--poda-minima C]\n\
-                     \x20     [--soma-duplicatas-contexto] [--trunca-fronteira-clausula]\n\
+                     \x20     [--soma-duplicatas-contexto] [--sem-soma-duplicatas-contexto]\n\
+                     \x20     [--trunca-fronteira-clausula] [--sem-trunca-fronteira-clausula]\n\
+                     \x20     [--legado-clause]\n\
                      \x20     [--instruct MODELO]   (híbrido: Ollama responde, AMADEUS dá contexto)"
                 );
                 std::process::exit(0);
@@ -179,7 +174,7 @@ fn parse_args() -> Cfg {
         }
         i += 1;
     }
-    if let Err(e) = cfg.parametros_massa.validar() {
+    if let Err(e) = cfg.clause.validar() {
         eprintln!("parâmetro de massa inválido: {e}");
         std::process::exit(2);
     }
@@ -364,21 +359,25 @@ fn main() {
     g.explore_t2 = cfg.explore_t2;
     g.explore_t3 = cfg.explore_t3;
     g.explore_snn = cfg.explore_snn;
-    g.hier.clause.soma_duplicatas_contexto = cfg.soma_duplicatas_contexto;
-    g.hier.clause.trunca_fronteira_clausula = cfg.trunca_fronteira_clausula;
+
     g.hier.clause.lex_pontuacao_fronteira = g
         .form_to_id
         .iter()
         .filter(|(forma, _)| matches!(forma.as_str(), "." | "," | ";" | ":"))
         .map(|(_, &(id, _))| id)
         .collect();
-    if let Err(e) = g.hier.clause.aplicar_escala_lambda(cfg.escala_lambda_ordem1, cfg.escala_lambda_ordem2, cfg.escala_lambda_ordens3a9) {
-        eprintln!("erro: {e}");
+    if let Err(e) = cfg.clause.aplicar(&mut g.hier.clause) {
+        eprintln!("opção clause inválida: {e}");
         std::process::exit(2);
     }
-    if let Err(e) = g.aplicar_parametros_massa(cfg.parametros_massa) {
-        eprintln!("parâmetro de massa inválido: {e}");
-        std::process::exit(2);
+    g.parametros_massa = cfg.clause.parametros_massa;
+    if g.hier.clause.clause_consolidado()
+        && (cfg.clause.origem_soma == "preset_legado"
+            || cfg.clause.origem_truncamento == "preset_legado")
+    {
+        eprintln!(
+            "  aviso: --legado-clause sobre consolidado com marcador não recria leitura parcial; reversão fiel exige diretório legado"
+        );
     }
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
@@ -496,6 +495,7 @@ fn main() {
         }
         if cfg.diagnostico_mecanismo {
             let d = &g.diagnostico;
+            eprintln!("  [{}]", cfg.clause.diagnostico(&g.hier.clause));
             eprintln!(
                 "  [diagnóstico: amostras_massa {} | explore cubo {}/{} t2 {}/{} t3 {}/{} snn {}/{}]",
                 d.amostras_massa,
