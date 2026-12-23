@@ -165,10 +165,18 @@ def iter_paginas(dump: Path):
     Texto so e decodificado e desescapado para candidatos que passam
     namespace, redirect, titulo e hash do pool.
     """
-    processo = subprocess.Popen(
-        ["bzip2", "-dc", str(dump)], stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    assert processo.stdout is not None
+    processo = None
+    fluxo = None
+    try:
+        import indexed_bzip2
+
+        fluxo = indexed_bzip2.open(str(dump), parallelization=4)
+    except ImportError:
+        processo = subprocess.Popen(
+            ["bzip2", "-dc", str(dump)], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        assert processo.stdout is not None
+        fluxo = processo.stdout
     resto = b""
     padrao_titulo = re.compile(rb"<title>(.*?)</title>", re.S)
     padrao_ns = re.compile(rb"<ns>(.*?)</ns>")
@@ -176,7 +184,7 @@ def iter_paginas(dump: Path):
     padrao_texto = re.compile(rb"<text[^>]*>(.*?)</text>", re.S)
     try:
         while True:
-            bloco = processo.stdout.read(1 << 22)
+            bloco = fluxo.read(1 << 22)
             if not bloco:
                 break
             dados = resto + bloco
@@ -203,12 +211,12 @@ def iter_paginas(dump: Path):
                     "pagina_bytes": pagina,
                 }
     finally:
-        if processo.stdout:
-            processo.stdout.close()
-        processo.wait()
-        if processo.returncode not in (0, -13):
-            erro = processo.stderr.read().decode("utf-8", "ignore") if processo.stderr else ""
-            raise OSError(f"bzip2 falhou: {processo.returncode} {erro[:500]}")
+        fluxo.close()
+        if processo is not None:
+            processo.wait()
+            if processo.returncode not in (0, -13):
+                erro = processo.stderr.read().decode("utf-8", "ignore") if processo.stderr else ""
+                raise OSError(f"bzip2 falhou: {processo.returncode} {erro[:500]}")
 
 
 def selecionar(args: argparse.Namespace) -> int:
