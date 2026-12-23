@@ -187,17 +187,20 @@ def iter_paginas(dump: Path):
                 if inicio < 0:
                     continue
                 pagina = parte[inicio:]
-                titulo_m = padrao_titulo.search(pagina)
-                ns_m = padrao_ns.search(pagina)
-                ids = padrao_id.findall(pagina)
-                texto_m = padrao_texto.search(pagina)
+                cabecalho = pagina.split(b"<revision>", 1)[0]
+                titulo_m = padrao_titulo.search(cabecalho)
+                ns_m = padrao_ns.search(cabecalho)
+                ids_cabecalho = padrao_id.findall(cabecalho)
+                revisao = pagina[len(cabecalho):]
+                ids_revisao = padrao_id.findall(revisao[:500])
+                ids = ids_cabecalho + ids_revisao
                 yield {
                     "titulo": html.unescape(titulo_m.group(1).decode("utf-8", "ignore")) if titulo_m else "",
                     "ns": ns_m.group(1).decode("ascii", "ignore") if ns_m else "",
                     "page_id": ids[0].decode("ascii") if ids else "",
                     "revision_id": ids[1].decode("ascii") if len(ids) > 1 else "",
-                    "redirect": b"<redirect" in pagina,
-                    "texto_bruto_bytes": texto_m.group(1) if texto_m else b"",
+                    "redirect": b"<redirect" in cabecalho,
+                    "pagina_bytes": pagina,
                 }
     finally:
         if processo.stdout:
@@ -233,7 +236,9 @@ def selecionar(args: argparse.Namespace) -> int:
             contadores["hash_fora_pool"] += 1
             continue
         contadores["limpadas"] += 1
-        limpo = limpar(html.unescape(pagina["texto_bruto_bytes"].decode("utf-8", "ignore")))
+        texto_m = re.search(rb"<text[^>]*>(.*?)</text>", pagina["pagina_bytes"], re.S)
+        bruto = texto_m.group(1) if texto_m else b""
+        limpo = limpar(html.unescape(bruto.decode("utf-8", "ignore")))
         if is_low_textual(limpo):
             contadores["baixo_textual"] += 1
             continue
