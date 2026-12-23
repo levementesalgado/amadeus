@@ -231,7 +231,7 @@ fn main() {
             }
         }
         drop(bytes);
-        pares.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        pares.sort_unstable_by_key(|&(key, lex, _)| (key, lex));
         let mut agregados: Vec<(u64, Vec<(u32, f64)>)> = Vec::new();
         for (key, lex, cnt) in pares {
             if agregados.last().map(|(k, _)| *k) != Some(key) {
