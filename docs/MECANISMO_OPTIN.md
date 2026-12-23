@@ -1,9 +1,11 @@
 # Instrumento de mecanismo e realização opt-in
 
 Estado: implementado depois da análise de onde atacar a coerência. A
-superfície corrigida da Ordem 6 foi promovida a padrão de emissão em
-`gerar` e `chat` por decisão de Mateus em 2026-12-23; ver
-`docs/PROMOCAO_SUPERFICIE.md`. As demais flags seguem opt-in.
+superfície corrigida da Ordem 6 foi promovida a padrão de emissão e o
+portão ampliado de dígito com exceção da Ordem 8 foi promovido a padrão
+em `gerar` e `chat` por decisão de Mateus em 2026-12-23; ver
+`docs/PROMOCAO_SUPERFICIE.md` e `docs/PROMOCAO_PORTAO_DIGITO.md`.
+As demais flags seguem opt-in.
 
 ## Objetivo
 
@@ -14,8 +16,8 @@ multi-hop e religação opt-in de shards hierárquicos.
 
 ## Flags em gerar e chat
 
-Todas desligadas por padrão, salvo superfície corrigida e valores por
-etapa quando informados.
+Todas desligadas por padrão, salvo superfície corrigida, portão de
+dígito com exceção e valores por etapa quando informados.
 
 | Flag | Efeito quando ligada ou informada |
 |---|---|
@@ -23,6 +25,9 @@ etapa quando informados.
 | `--superficie-lex-morph` | volta à superfície atual da Ordem 6: par exato ou fallback para `lex_forms[lex]` |
 | `--superficie-lex-morph-corrigida` | superfície corrigida explícita, padrão de emissão |
 | `--sem-superficie-corrigida`, `--emissao-historica` | revertem para emissão histórica `lex_forms[lex]` |
+| `--coerencia-portao-digito-excecao` | portão ampliado com exceção explícito, padrão |
+| `--coerencia-portao-digito` | bloqueio total de dígito opt-in, sem exceção |
+| `--sem-coerencia-portao-digito`, `--sem-portao-digito` | revertem para geração sem portão |
 | `--explore-gramatical-ponderado` | explore de T2 e T3 amostra por contagem, não uniforme entre chaves |
 | `--mistura-t2-multi-hop` | mistura distribuições do avô e do head no T2, sem média de bitfield |
 | `--reset-geracao` | reseta estado volátil e RNG por repetição no gerar e por turno no chat |

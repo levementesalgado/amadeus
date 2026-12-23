@@ -16,6 +16,7 @@ use amadeus::amadeus_m::hierarchical::compute_clause_depths;
 use amadeus::amadeus_m::syntax::assign_dependencies;
 use amadeus::amadeus_m::token7::{morph_from_class, Token7};
 use amadeus::amadeus_m::clause_config::OpcoesClause;
+use amadeus::amadeus_m::portao_config::OpcoesPortaoDigito;
 use amadeus::amadeus_m::surface_config::OpcoesSuperficie;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::io::{BufRead, IsTerminal, Write};
@@ -53,8 +54,7 @@ struct Cfg {
     clause: OpcoesClause,
     coerencia_reranqueio: bool,
     coerencia_portao_numero: bool,
-    coerencia_portao_digito: bool,
-    coerencia_portao_digito_excecao: bool,
+    portao_digito: OpcoesPortaoDigito,
     coerencia_entidades: bool,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
@@ -111,8 +111,7 @@ fn parse_args() -> Cfg {
         clause: OpcoesClause::default(),
         coerencia_reranqueio: false,
         coerencia_portao_numero: false,
-        coerencia_portao_digito: false,
-        coerencia_portao_digito_excecao: false,
+        portao_digito: OpcoesPortaoDigito::default(),
         coerencia_entidades: false,
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
@@ -142,8 +141,9 @@ fn parse_args() -> Cfg {
             "--hier-shards" => cfg.hier_shards = true,
             "--coerencia-reranqueio" => cfg.coerencia_reranqueio = true,
             "--coerencia-portao-numero" => cfg.coerencia_portao_numero = true,
-            "--coerencia-portao-digito" => cfg.coerencia_portao_digito = true,
-            "--coerencia-portao-digito-excecao" => cfg.coerencia_portao_digito_excecao = true,
+            "--coerencia-portao-digito" => cfg.portao_digito.ligar_total(),
+            "--coerencia-portao-digito-excecao" => cfg.portao_digito.ligar_excecao(),
+            "--sem-coerencia-portao-digito" | "--sem-portao-digito" => cfg.portao_digito.reverter_sem_portao(),
             "--coerencia-entidades" => cfg.coerencia_entidades = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
@@ -184,7 +184,7 @@ fn parse_args() -> Cfg {
                      \x20     [--legado-clause]\n\
                      \x20     [--coerencia-reranqueio] [--coerencia-portao-numero]\n\
                      \x20     [--coerencia-entidades] [--coerencia-portao-digito]\n\
-                     \x20     [--coerencia-portao-digito-excecao]\n\
+                     \x20     [--coerencia-portao-digito-excecao] [--sem-portao-digito]\n\
                      \x20     [--instruct MODELO]   (híbrido: Ollama responde, AMADEUS dá contexto)"
                 );
                 std::process::exit(0);
@@ -387,8 +387,8 @@ fn main() {
     g.superficie_corrigida = cfg.superficie.corrigida;
     g.coerencia_reranqueio = cfg.coerencia_reranqueio;
     g.coerencia_portao_numero = cfg.coerencia_portao_numero;
-    g.coerencia_portao_digito = cfg.coerencia_portao_digito;
-    g.coerencia_portao_digito_excecao = cfg.coerencia_portao_digito_excecao;
+    g.coerencia_portao_digito = cfg.portao_digito.total;
+    g.coerencia_portao_digito_excecao = cfg.portao_digito.excecao;
     g.coerencia_entidades = cfg.coerencia_entidades;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
@@ -538,6 +538,7 @@ fn main() {
             let d = &g.diagnostico;
             eprintln!("  [{}]", cfg.clause.diagnostico(&g.hier.clause));
             eprintln!("  [{}]", cfg.superficie.diagnostico());
+            eprintln!("  [{}]", cfg.portao_digito.diagnostico());
             eprintln!(
                 "  [diagnóstico: amostras_massa {} | explore cubo {}/{} t2 {}/{} t3 {}/{} snn {}/{}]",
                 d.amostras_massa,
