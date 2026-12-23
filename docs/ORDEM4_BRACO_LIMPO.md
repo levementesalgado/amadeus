@@ -90,3 +90,107 @@ seed 7, modos SNN pura, ctx, cascata, fatorado e duas fases.
 A preencher depois das medições, com números, custos, exemplos,
 desvios, hashes e leitura honesta. Resultado negativo entra sem edição
 de critério.
+
+## Resultados executados
+
+Seleção concluída com pool de 3.000 e 144 artigos aceitos. Dump
+escaneado: 2.821.872 páginas, 800.240 fora do namespace 0, 834.559
+redirects, 75.291 limpezas, 59.552 de baixo textual, 15.739 elegíveis
+vistos, 2.675 títulos excluídos e 1.109.107 hashes fora do pool.
+Uma rejeição na aceitação: "Arte persa", page id 928942, por
+near-duplicate contra `carolina_2160_WIK000234820bf.txt`, Jaccard
+0,665285304430985 e contenção 0,8739530988274706. Pior similaridade
+aceita contra o corpus: Jaccard 0,06510138740661686 e contenção
+0,1300639658848614. Pior entre selecionados: Jaccard
+0,0017513134851138354.
+
+Recorte avaliado: 144 artigos, 123.116 tokens brutos, 5.652 OOV e
+108.292 tokens avaliados por modelo.
+
+| Modelo | Baseline | Soma | Soma e trunca | Consolidado e trunca | Finalista |
+|---|---:|---:|---:|---:|---:|
+| v11 NLL | 7,023699 | 6,081535 | 5,959855 | 5,959855 | 5,822866 |
+| v12 NLL | 7,040344 | 6,014793 | 5,892179 | 5,892179 | 5,723330 |
+
+Contrastes primários, delta médio por artigo, IC95 por bootstrap
+pareado com 10.000 reamostragens e seed 20261224, Holm por modelo:
+
+| Modelo | Contraste | Delta | IC95 | Holm |
+|---|---|---:|---|---:|
+| v11 | Soma contra baseline | -0,938107 | [-0,991329, -0,889897] | 0,0 |
+| v11 | Truncamento sob soma | -0,123014 | [-0,131382, -0,114758] | 0,0 |
+| v11 | Finalista contra soma e trunca | -0,147222 | [-0,158429, -0,136357] | 0,0 |
+| v12 | Soma contra baseline | -1,023678 | [-1,075502, -0,976752] | 0,0 |
+| v12 | Truncamento sob soma | -0,123959 | [-0,132380, -0,115641] | 0,0 |
+| v12 | Finalista contra soma e trunca | -0,179697 | [-0,192035, -0,167861] | 0,0 |
+
+NLL legado da finalista contra soma e trunca: delta -0,212900 no v11
+e -0,247986 no v12, mesma direção do primário. Equivalência do
+consolidado: delta -1,9093745869268473e-07 no v11 e
+-4,4428376393278333e-07 no v12, dentro da margem de 0,001.
+
+Massa das ordens 2 a 9: baseline 0,001378 no v11 e 0,002417 no v12;
+soma e trunca 0,031754 e 0,044102; finalista 0,096461 e 0,132615.
+
+Guardas de geração: 720 células, 0 falhas, textos brutos fora do
+Git. Equivalência desligado contra a main base: 60 de 60 textos
+idênticos. Texto gerado continua quebrado nos exemplos pareados do
+relatório local. Métrica automática não prova coerência.
+
+## Decisão
+
+H1, H2, H3 e finalista passaram nos dois modelos com margem larga.
+Isso autoriza propor promoção completa em decisão separada: soma de
+fontes, truncamento de fronteira, consolidação e parâmetros da
+finalista. Não autoriza mudar padrão nesta ordem. Ainda faltam
+julgamento humano do texto gerado, julgamento cego pendente ou decisão
+explícita sobre ele, e desenho da promoção com migração e reversão.
+
+## Reprodutibilidade executada
+
+Commits: `1b4a59d` pré-registro, `fff5378` emenda do pool antes da
+seleção, `d9238c5` instrumento, `355a3ea` streaming rápido,
+`e4fb4ee` extração preguiçosa e `1e04bed` bzip2 paralelo opcional.
+Mudanças de parser foram só de desempenho, antes de concluir a
+seleção, sem mudar pool, exclusões, limiares ou finalista.
+
+Ambiente: Linux x86_64, rustc 1.100.1, cargo 1.100.1, Python 3.12.3,
+`indexed_bzip2` 2.1.0 opcional para decompressão paralela com fallback
+para `bzip2 -dc`. Seeds: seleção e bootstrap 20261224, geração 7, 101
+e 1009.
+
+Hashes antes e depois iguais: GGUF v11
+`ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50`,
+GGUF v12
+`a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514`,
+manifesto
+`2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0`,
+split `e9248d8e502882285e16a2c400dccaa98cf1cf56142da9607eeeafa3d3e1f9ec`
+e dump `e05ee950216eca655ca47f56512f64e98159e1ab44446049ac111020c2d49bae`.
+
+Brutos locais e SHA-256: seleção
+`53d7d983d31871a523a7ff155069c718d314d8317ad6b8222bd81d2027ce4c5d`,
+análise
+`9a23c09b8b1ade1fd1860657d1bea6ceefd89bd0f13637e05f86acac2ee320bb`,
+geração bruta
+`1f2b395e52e34b5108ddbc35117360a1cc1ec77e61f67ef7b16532bbd7b43bfa`,
+resumo de geração
+`e45195ec037cb41b62b1397be2c88cb72b64437c3c824dbca995eee81e35001e`,
+equivalência
+`49897f754ac61a62bfe56a98eca091d7bafacc4039786855263e753289b3f65d`.
+
+Custos: seleção 7 min 43 s; caches originais v11 185,60 s e v12
+247,51 s internos em paralelo; caches consolidados v11 127,47 s e
+v12 169,94 s internos em paralelo; análise 71,6 s; geração 720
+células com 2 trabalhadores. Consolidação reusou diretórios da Ordem
+3, sem sobrescrever shards originais.
+
+Desvios: tentativas lentas de seleção foram descartadas antes de
+qualquer artigo ser aceito. Primeira equivalência desligado foi
+interrompida por reinício do runtime e refeita por modos com
+retomada. Nenhum desvio mudou desenho, critério ou finalista.
+
+Validação: `cargo check --all-targets --locked` passou,
+`cargo clippy --all-targets --locked` passou com warnings históricos,
+`cargo test --release --locked` passou com 155 testes e testes
+Python de avaliação, guia cego, manifesto e Ordens 1 a 4 passaram.
