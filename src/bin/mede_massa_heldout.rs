@@ -213,7 +213,7 @@ fn fechar_segmento(
                 ])
             })
             .collect();
-        let clause_start = clause_starts.iter().copied().filter(|&a| a <= i).last().unwrap_or(0);
+        let clause_start = clause_starts.iter().copied().rfind(|&a| a <= i).unwrap_or(0);
         let distancia_fronteira = i - clause_start;
         let registro = json!({
             "tipo": "token",
