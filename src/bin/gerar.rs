@@ -82,6 +82,7 @@ struct Cfg {
     restrito: bool,
     diagnostico_mecanismo: bool,
     superficie_lex_morph: bool,
+    superficie_corrigida: bool,
     explore_gramatical_ponderado: bool,
     mistura_t2_multi_hop: bool,
     reset_geracao: bool,
@@ -120,7 +121,7 @@ fn uso() -> ! {
          flags: --modelo PATH  --shards DIR  --n N  --reps N  --seed N\n\
          \x20      --temp T  --explore E  --sem-snn  --comparar  --dois-fases\n\
          \x20      --continuar  --top-p P  --ctx W  --snn-fatorado  --restrito  --verboso\n\
-         \x20      --diagnostico-mecanismo  --superficie-lex-morph\n\
+         \x20      --diagnostico-mecanismo  --superficie-lex-morph[-corrigida]\n\
          \x20      --explore-gramatical-ponderado  --mistura-t2-multi-hop\n\
          \x20      --reset-geracao  --hier-shards\n\
          \x20      --temp-cubo T  --temp-t2 T  --temp-t3 T  --temp-coesao T\n\
@@ -166,6 +167,7 @@ fn parse_args() -> Cfg {
         restrito: false,
         diagnostico_mecanismo: false,
         superficie_lex_morph: false,
+        superficie_corrigida: false,
         explore_gramatical_ponderado: false,
         mistura_t2_multi_hop: false,
         reset_geracao: false,
@@ -207,6 +209,7 @@ fn parse_args() -> Cfg {
             "--restrito" => cfg.restrito = true,
             "--diagnostico-mecanismo" => cfg.diagnostico_mecanismo = true,
             "--superficie-lex-morph" => cfg.superficie_lex_morph = true,
+            "--superficie-lex-morph-corrigida" => { cfg.superficie_lex_morph = true; cfg.superficie_corrigida = true; }
             "--explore-gramatical-ponderado" => cfg.explore_gramatical_ponderado = true,
             "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
             "--reset-geracao" => cfg.reset_geracao = true,
@@ -672,6 +675,7 @@ fn main() {
     g.restrito = cfg.restrito;
     g.diagnostico_mecanismo = cfg.diagnostico_mecanismo;
     g.realizacao_lex_morph = cfg.superficie_lex_morph;
+    g.superficie_corrigida = cfg.superficie_corrigida;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
     g.temp_cubo = cfg.temp_cubo;
@@ -906,9 +910,9 @@ fn main() {
         tokens as f64 / total.max(1e-9)
     );
     if cfg.superficie_lex_morph {
-        let total_superficie = g.superficie_acertos + g.superficie_fallbacks;
+        let total_superficie = g.superficie_acertos + g.superficie_fallbacks + g.superficie_reparos;
         println!(
-            "▸ superfície lex+morph: acertos {}/{} ({:.1}%) | fallbacks {}",
+            "▸ superfície lex+morph: acertos {}/{} ({:.1}%) | fallbacks {} | reparos {}",
             g.superficie_acertos,
             total_superficie,
             if total_superficie > 0 {
@@ -916,7 +920,8 @@ fn main() {
             } else {
                 0.0
             },
-            g.superficie_fallbacks
+            g.superficie_fallbacks,
+            g.superficie_reparos
         );
     }
     if cfg.diagnostico_mecanismo {
