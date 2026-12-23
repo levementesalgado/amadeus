@@ -115,3 +115,141 @@ de Mateus, só se todas valerem:
 Se nenhuma variante passar, o resultado negativo entra e a próxima
 frente volta a ser reranqueio de sequências, feixe curto,
 representação ou corpus, sem maquiagem.
+
+## Resultados executados
+
+720 células, 0 falhas, 240 processos, coleta em 1.088 s com
+paralelismo 3. Textos brutos fora do Git, SHA-256
+`84b06f356079e212edaab98d020083d427bb889d753c75e73f81569fe2da6be2`.
+Resumo fora do Git, SHA-256
+`6b0ebe8098b99456786a7975cac3efdf9a49ace59c5d46d9596da94b41a3d1f5`.
+Binário `gerar` SHA-256
+`1e835ec4f77c03e3faa13367056201e34b6358d0ca6845c13d54d6c331e3fdec`.
+Equivalência desligado exata: `padrao_atual` idêntico ao da Ordem 7
+em 144/144 células e `portao_estreito` idêntico ao portão da Ordem 7
+em 144/144. As flags novas não contaminam desligadas.
+
+Desenvolvimento, 24 prompts sem número:
+
+| Condição | Quebras | Textos c/ dígito | Distinct-1 | Retenção | Loop-4 | Tempo med. |
+|---|---:|---:|---:|---:|---:|---:|
+| Padrão atual | 3,208 | 0,903 | 0,862 | 0,012 | 0,000 | 12,7 s |
+| Portão estreito | 2,986 | 0,479 | 0,844 | 0,026 | 0,000 | 14,7 s |
+| Portão ampliado total | 2,542 | 0,007 | 0,841 | 0,026 | 0,000 | 13,8 s |
+
+Por modelo, quebras padrão para ampliado: v11 3,111 para 2,528,
+queda de 0,583; v12 3,306 para 2,556, queda de 0,750. Textos com
+dígito: v11 0,875 para 0,000; v12 0,931 para 0,014. O único resíduo
+de desenvolvimento é `¹lm`, com sobrescrito Unicode que a métrica
+Python conta como dígito e o portão ASCII não bloqueia. Distinct-1
+cai 0,021 no v11 e 0,020 no v12, dentro do limite de 0,05. Retenção
+sobe nos dois modelos. Tempo mediano sobe cerca de 9% no v11 e 8% no
+v12, dentro dos 25%. Bloqueios médios por processo: 2,56.
+
+Número legítimo, 12 prompts novos:
+
+| Condição | Quebras | Presença de dígito | Retenção dígito exato | Distinct-1 | Tempo med. |
+|---|---:|---:|---:|---:|---:|
+| Padrão atual | 2,889 | 0,944 | 0,319 | 0,856 | 12,6 s |
+| Portão estreito | 2,597 | 0,639 | 0,306 | 0,856 | 14,1 s |
+| Portão ampliado total | 2,528 | 0,083 | 0,167 | 0,843 | 14,1 s |
+| Portão ampliado exceção | 2,889 | 0,944 | 0,319 | 0,856 | 12,6 s |
+
+A exceção desarma em todos os prompts legítimos por construção do
+léxico fechado e reproduz o padrão atual célula a célula neste
+conjunto, sem dano medido. O bloqueio total zera o dígito gerado; a
+presença residual de 0,083 é artefato de medição do prompt `o8-01`,
+cuja semente decompilada perde uma palavra na remoção do prompt e
+vaza o `1822` da semente para o texto medido, não geração nova. O
+portão estreito também danifica número legítimo sem dígito no
+prompt, presença de 0,944 para 0,639, porque ele só desarma com
+número no prompt e não com pedido numérico.
+
+Exemplo pareado v12, desenvolvimento: padrão e ampliado começam
+iguais, "da ligava soviética em um trabalham com base espacial
+limitar a função torn de cerca quais entendida comporia alta
+montanhosa rockers-valentim comporia", e divergem onde o padrão emite
+`6` e depois `2016`. O portão remove o dígito sem ganhar sentido: a
+sopa continua sopa, só sem número.
+
+## Diagnóstico anexo: o eco do prompt e a sopa de letrinhas
+
+Observação de Mateus durante a ordem: a única coisa coerente é a
+repetição do prompt, o resto é sopa de letrinhas. Investigação sem
+invalidar o pré-registro, usando os brutos desta ordem e sondas
+curtas v12 declaradas pós-hoc.
+
+A parte coerente é literalmente a semente impressa, não geração. O
+`decompilar_desde` do `gerar` imprime semente mais gerado na mesma
+linha; a realização lex/morph só vale para tokens gerados, a semente
+sai por `lex_forms`. Por isso "a gravidade mantém os planetas em
+órb" é o prompt compilado e decompilado, com `órbita` fora do
+inventário de formas e resgatada por prefixo ou subpalavra até
+`órb`, e a geração começa depois, em "da ligava soviética". O mesmo
+vale para "o cerrado abriga árv reto e gramíne": `retorcidas` vira
+`reto` por resgate prefixal reportado, `árvores` e `gramíneas`
+truncam na decompilação da semente.
+
+Medido no texto gerado, sem a semente: sobreposição de palavras de
+conteúdo do prompt é 0,004 nas primeiras 5 palavras, 0,000 nas
+palavras 5 a 10 e no máximo 0,002 nas janelas seguintes. Retenção de
+entidades é 0,012. Não há eco gerado para degradar: a coerência
+inicial é cópia da semente na apresentação, e o primeiro token
+gerado já nasce fora do tópico na maioria das células.
+
+Mecanismo, médias do padrão atual em desenvolvimento: massa
+unigrama 0,281, ordem 1 0,635, ordem 2 0,081, ordem 3 0,003, ordens
+4 a 9 praticamente zero; entropia 7,74 bits sobre suporte médio de
+77.071 lexemas; hit de contexto 0,209 das consultas. Nas sondas
+curtas, ordem 1 acerta 100% das consultas, ordem 2 entre 64% e 90%,
+ordem 3 entre 5% e 30%, ordens 4 a 9 zero. Ou seja, o contexto útil
+efetivo é quase só o token anterior, com um pouco do par anterior. A
+chave exata com morph, função sintática, estilo e profundidade de
+cláusula raramente casa além disso, e a compilação do prompt usa
+morph da primeira forma conhecida mais dependências heurísticas, que
+podem não ser as chaves do treino.
+
+A amostragem agrava: temperatura 1,0 e explore 0,08 por etapa, com
+lexema final vindo do produto coeso SNN e contexto clause, não
+direto da distribuição clause medida. Com entropia perto de 7,7
+bits, cada passo sorteia entre dezenas de candidatos plausíveis
+locais sem plano de frase; o token sorteado vira contexto do próximo
+e o erro se compõe. Prompt conhecido e prompt absurdo com palavras
+conhecidas geram sopa parecida nas sondas, com massa e hit
+semelhantes: "o Brasil é um país grande" continua "ganho uma
+necessidade de assistido social democracia", e "a mesa roxa canta
+nuvens de vidro" continua com o mesmo tipo de quebra. Não é falta de
+familiaridade com o prompt, é falta de estado e de escolha de
+sequência.
+
+Hipótese causal separada do portão: o modelo tem memória local de
+ordem 1 e um pouco de ordem 2 utilizável na geração livre, mas a
+apresentação mistura semente e gerado, criando ilusão de começo
+coerente. Depois da semente, amostragem quente sobre distribuição
+larga, sem entidade, tópico ou plano, produz sopa desde o primeiro
+token. Portão de dígito limpa um sintoma mensurável; não cria
+coerência. As frentes que atacam a causa continuam sendo escolha de
+sequência com feixe curto ou reranqueio de sequências completas,
+estado de tópico e entidade, e apresentação separando semente de
+gerado para não mascarar o defeito.
+
+## Decisão recomendada
+
+O portão ampliado com exceção passa em todos os critérios
+pré-registrados: em desenvolvimento ele é idêntico ao total por
+construção, queda de quebras de 0,583 e 0,750 nos dois modelos,
+textos com dígito 0,007, distinct e tempo dentro dos limites,
+retenção sem piora; em número legítimo preserva presença de dígito
+do padrão, 0,944 contra 0,944. Recomendar
+`--coerencia-portao-digito-excecao` como candidata a padrão em
+decisão separada de Mateus, com flag de reversão. Bloqueio total não
+é recomendado como padrão porque apaga número legítimo. Nenhum padrão
+muda nesta ordem e sem merge sem ordem dele.
+
+Limites: prompts de desenvolvimento contaminados das Ordens 5 a 7;
+conjunto legítimo pequeno, 12 prompts; rubrica heurística não é
+julgamento humano; exceção depende de léxico fechado e pode falhar
+em pedido numérico fora dele ou desarmar em prompt com `ano` ou
+`data` sem intenção numérica; sobrescritos e outros dígitos Unicode
+fora do ASCII não são bloqueados; texto continua semanticamente
+quebrado mesmo sem dígito.
