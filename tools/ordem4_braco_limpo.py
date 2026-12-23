@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import bz2
+import html
+import subprocess
 import hashlib
 import heapq
 import json
@@ -157,40 +159,53 @@ def hash_selecao(page_id: str, titulo_normalizado: str) -> str:
 
 
 def iter_paginas(dump: Path):
-    try:
-        from lxml import etree
-    except ImportError:
-        import xml.etree.ElementTree as etree  # type: ignore
+    """Streaming rapido por bytes; campos conferidos contra XML nos testes.
 
-    with bz2.open(dump, "rb") as arquivo:
-        contexto = etree.iterparse(arquivo, events=("end",), huge_tree=False)
-        for _, elem in contexto:
-            if elem.tag.split("}")[-1] != "page":
-                continue
-            titulo = elem.findtext(".//{*}title") or ""
-            ns = elem.findtext("./{*}ns") or ""
-            page_id = elem.findtext("./{*}id") or ""
-            redirect = elem.find("./{*}redirect") is not None
-            revisao = elem.find("./{*}revision")
-            revision_id = ""
-            texto = ""
-            if revisao is not None:
-                revision_id = revisao.findtext("./{*}id") or ""
-                texto_el = revisao.find("./{*}text")
-                texto = (texto_el.text or "") if texto_el is not None else ""
-            yield {
-                "titulo": titulo,
-                "ns": ns,
-                "page_id": page_id,
-                "revision_id": revision_id,
-                "redirect": redirect,
-                "texto_bruto": texto,
-            }
-            elem.clear()
-            pai = elem.getparent() if hasattr(elem, "getparent") else None
-            if pai is not None:
-                while elem.getprevious() is not None:
-                    del pai[0]
+    O dump MediaWiki tem um elemento page por artigo, sem page aninhado.
+    Texto so e decodificado e desescapado para candidatos que passam
+    namespace, redirect, titulo e hash do pool.
+    """
+    processo = subprocess.Popen(
+        ["bzip2", "-dc", str(dump)], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    assert processo.stdout is not None
+    resto = b""
+    padrao_titulo = re.compile(rb"<title>(.*?)</title>", re.S)
+    padrao_ns = re.compile(rb"<ns>(.*?)</ns>")
+    padrao_id = re.compile(rb"<id>(\d+)</id>")
+    padrao_texto = re.compile(rb"<text[^>]*>(.*?)</text>", re.S)
+    try:
+        while True:
+            bloco = processo.stdout.read(1 << 22)
+            if not bloco:
+                break
+            dados = resto + bloco
+            partes = dados.split(b"</page>")
+            resto = partes.pop()
+            for parte in partes:
+                inicio = parte.rfind(b"<page>")
+                if inicio < 0:
+                    continue
+                pagina = parte[inicio:]
+                titulo_m = padrao_titulo.search(pagina)
+                ns_m = padrao_ns.search(pagina)
+                ids = padrao_id.findall(pagina)
+                texto_m = padrao_texto.search(pagina)
+                yield {
+                    "titulo": html.unescape(titulo_m.group(1).decode("utf-8", "ignore")) if titulo_m else "",
+                    "ns": ns_m.group(1).decode("ascii", "ignore") if ns_m else "",
+                    "page_id": ids[0].decode("ascii") if ids else "",
+                    "revision_id": ids[1].decode("ascii") if len(ids) > 1 else "",
+                    "redirect": b"<redirect" in pagina,
+                    "texto_bruto_bytes": texto_m.group(1) if texto_m else b"",
+                }
+    finally:
+        if processo.stdout:
+            processo.stdout.close()
+        processo.wait()
+        if processo.returncode not in (0, -13):
+            erro = processo.stderr.read().decode("utf-8", "ignore") if processo.stderr else ""
+            raise OSError(f"bzip2 falhou: {processo.returncode} {erro[:500]}")
 
 
 def selecionar(args: argparse.Namespace) -> int:
@@ -218,7 +233,7 @@ def selecionar(args: argparse.Namespace) -> int:
             contadores["hash_fora_pool"] += 1
             continue
         contadores["limpadas"] += 1
-        limpo = limpar(pagina["texto_bruto"])
+        limpo = limpar(html.unescape(pagina["texto_bruto_bytes"].decode("utf-8", "ignore")))
         if is_low_textual(limpo):
             contadores["baixo_textual"] += 1
             continue
