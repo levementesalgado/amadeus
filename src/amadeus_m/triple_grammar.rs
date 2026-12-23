@@ -407,8 +407,16 @@ pub struct TripleGrammar {
     /// Realização de superfície por par lex e morph. Desligada por
     /// padrão: desligada emite `lex_forms[lex]`, como historicamente.
     pub realizacao_lex_morph: bool,
+    /// Reparo opt-in da Ordem 6: par fora do suporte repara o morph
+    /// para o existente mais próximo do mesmo lexema. Desligado por
+    /// padrão, sem RNG e sem mudar amostragem nem contexto.
+    pub superficie_corrigida: bool,
     pub superficie_acertos: u64,
     pub superficie_fallbacks: u64,
+    pub superficie_reparos: u64,
+    /// Índice lexema → formas por morph, construído sob demanda no
+    /// primeiro reparo a partir de `id_morph_form`.
+    lex_morph_formas: HashMap<u32, Vec<(u16, String)>>,
     /// Explore gramatical ponderado por contagem em T2 e T3. Desligado
     /// por padrão: desligado mantém explore uniforme entre chaves.
     pub explore_gramatical_ponderado: bool,
@@ -484,8 +492,11 @@ impl TripleGrammar {
             diagnostico_mecanismo: false,
             diagnostico: DiagnosticoMecanismo::default(),
             realizacao_lex_morph: false,
+            superficie_corrigida: false,
             superficie_acertos: 0,
             superficie_fallbacks: 0,
+            superficie_reparos: 0,
+            lex_morph_formas: HashMap::new(),
             explore_gramatical_ponderado: false,
             mistura_t2_multi_hop: false,
             temp_cubo: None,
@@ -560,6 +571,7 @@ impl TripleGrammar {
         self.diagnostico = DiagnosticoMecanismo::default();
         self.superficie_acertos = 0;
         self.superficie_fallbacks = 0;
+        self.superficie_reparos = 0;
         if let Some(net) = self.snn.as_mut() {
             net.reset();
         }
@@ -593,6 +605,26 @@ impl TripleGrammar {
             if !forma.is_empty() {
                 self.superficie_acertos += 1;
                 return forma.clone();
+            }
+        }
+        if self.superficie_corrigida {
+            if self.lex_morph_formas.is_empty() && !self.id_morph_form.is_empty() {
+                for (&(id, m), forma) in &self.id_morph_form {
+                    if !forma.is_empty() {
+                        self.lex_morph_formas.entry(id).or_default().push((m, forma.clone()));
+                    }
+                }
+                for formas in self.lex_morph_formas.values_mut() {
+                    formas.sort();
+                }
+            }
+            if let Some(formas) = self.lex_morph_formas.get(&lex) {
+                if let Some((_, forma)) = formas.iter().min_by_key(|(m, f)| {
+                    ((m ^ morph_suporte).count_ones(), *m, f.len(), f.clone())
+                }) {
+                    self.superficie_reparos += 1;
+                    return forma.clone();
+                }
             }
         }
         self.superficie_fallbacks += 1;
@@ -3135,6 +3167,7 @@ impl TripleGrammar {
         self.lex_forms.clear();
         self.form_to_id.clear();
         self.id_morph_form.clear();
+        self.lex_morph_formas.clear();
         self.factored = None;
         self.factored_deferred = None;
         self.snn_passos = 0;
@@ -4629,6 +4662,17 @@ mod mecanismo_optin_tests {
         assert_eq!(g.realizar_forma(1, 99), "casa", "fallback para lex_forms");
         assert_eq!(g.superficie_acertos, 3);
         assert_eq!(g.superficie_fallbacks, 1);
+
+        // Corrigida: morph 99 (bits 0,1,5,6) repara para o existente
+        // mais próximo do lexema, sem fallback e sem RNG.
+        g.superficie_corrigida = true;
+        let reparada = g.realizar_forma(1, 99);
+        assert!(reparada == "casa" || reparada == "casas");
+        assert_eq!(g.superficie_reparos, 1);
+        assert_eq!(g.superficie_fallbacks, 1, "reparo não conta fallback");
+        // Lexema sem forma alguma continua fallback honesto.
+        assert_eq!(g.realizar_forma(2, 99), "corre");
+        assert_eq!(g.superficie_fallbacks, 2);
     }
 
     #[test]
