@@ -175,8 +175,10 @@ modos não fatorados iguais à base.
 
 Peso de unigrama, support mínimo e poda mínima têm desenho, grade,
 critérios e limites em `docs/ORDEM1_VARREDURA_MASSA.md`, com pré-registro
-em `eval/ordem1_pre_registro.json`. Sem flag, o padrão histórico segue
-0,10, 500 e 2. O tratamento alcança somente o clause.
+em `eval/ordem1_pre_registro.json`. O padrão histórico era 0,10, 500 e
+2; na camada 3 da promoção, `gerar` e `chat` promovem a finalista
+0,10, 100 e 0,9999, com escalas lambda 1, 2 e 2. Ver
+`docs/PROMOCAO_FINALISTA.md`. O tratamento alcança somente o clause.
 
 
 ## Ordem 2
