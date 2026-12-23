@@ -56,6 +56,8 @@ struct Cfg {
     coerencia_portao_numero: bool,
     portao_digito: OpcoesPortaoDigito,
     coerencia_entidades: bool,
+    coerencia_feixe_curto: bool,
+    coerencia_estado_entidades: bool,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
     instruct: Option<String>,
@@ -113,6 +115,8 @@ fn parse_args() -> Cfg {
         coerencia_portao_numero: false,
         portao_digito: OpcoesPortaoDigito::default(),
         coerencia_entidades: false,
+        coerencia_feixe_curto: false,
+        coerencia_estado_entidades: false,
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
     };
@@ -145,6 +149,8 @@ fn parse_args() -> Cfg {
             "--coerencia-portao-digito-excecao" => cfg.portao_digito.ligar_excecao(),
             "--sem-coerencia-portao-digito" | "--sem-portao-digito" => cfg.portao_digito.reverter_sem_portao(),
             "--coerencia-entidades" => cfg.coerencia_entidades = true,
+            "--coerencia-feixe-curto" => cfg.coerencia_feixe_curto = true,
+            "--coerencia-estado-entidades" => cfg.coerencia_estado_entidades = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
             "--trunca-fronteira-clausula" => cfg.clause.ligar_truncamento(),
@@ -390,6 +396,8 @@ fn main() {
     g.coerencia_portao_digito = cfg.portao_digito.total;
     g.coerencia_portao_digito_excecao = cfg.portao_digito.excecao;
     g.coerencia_entidades = cfg.coerencia_entidades;
+    g.coerencia_feixe_curto = cfg.coerencia_feixe_curto;
+    g.coerencia_estado_entidades = cfg.coerencia_estado_entidades;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
     g.temp_cubo = cfg.temp_cubo;

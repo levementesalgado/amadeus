@@ -453,6 +453,12 @@ pub struct TripleGrammar {
     /// Ordem 7, opt-in desligado: bônus para lexemas do prompt no
     /// reranqueio. Sem reranqueio não tem efeito, por desenho.
     pub coerencia_entidades: bool,
+    /// Ordem 9, opt-in: feixe curto top-8 clause com penalidade de
+    /// repetição e amostragem softmax, sem argmax guloso.
+    pub coerencia_feixe_curto: bool,
+    /// Ordem 9, opt-in: estado de entidades do prompt com bônus no
+    /// feixe curto. Sem feixe, liga o feixe só com bônus.
+    pub coerencia_estado_entidades: bool,
     /// Lexemas do prompt para o bônus de entidades. Definido pelo
     /// chamador a partir da semente compilada.
     pub coerencia_prompt_lex: HashSet<u32>,
@@ -540,6 +546,8 @@ impl TripleGrammar {
             coerencia_portao_digito: false,
             coerencia_portao_digito_excecao: false,
             coerencia_entidades: false,
+            coerencia_feixe_curto: false,
+            coerencia_estado_entidades: false,
             coerencia_prompt_lex: HashSet::new(),
             coerencia_prompt_tem_numero: false,
             coerencia_prompt_pede_numero: false,
@@ -2326,6 +2334,55 @@ impl TripleGrammar {
         melhor.map(|(_, lex, bonus)| (lex, bonus))
     }
 
+
+    /// Ordem 9: feixe curto. Top-8 da distribuição clause por
+    /// log p, penalidade de repetição se feixe ligado, bônus de
+    /// entidade do prompt se estado ligado, amostragem softmax
+    /// temperatura 0.7 com RNG do gerador. Portão de dígito vale.
+    fn coerencia_feixe_escolha(
+        &mut self,
+        dist: &HashMap<u32, f32>,
+        out: &[Token7],
+        seed_len: usize,
+    ) -> Option<u32> {
+        let gerados: Vec<u32> = out.iter().skip(seed_len).map(|t| t.lex).collect();
+        let ultimos = |n: usize| -> &[u32] {
+            let ini = gerados.len().saturating_sub(n);
+            &gerados[ini..]
+        };
+        let portao_digito = self.portao_digito_ativo();
+        let bloqueados: HashSet<u32> = if portao_digito {
+            dist.keys().copied().filter(|&lex| self.lex_com_digito(lex)).collect()
+        } else { HashSet::new() };
+        let mut cand: Vec<(f64, u32)> = Vec::new();
+        for (&lex, &prob) in dist {
+            if lex == 0 || !(prob > 0.0) || bloqueados.contains(&lex) { continue; }
+            let mut score = (prob as f64).ln();
+            if self.coerencia_feixe_curto {
+                if ultimos(6).contains(&lex) { score -= 3.0; }
+                else if ultimos(20).contains(&lex) { score -= 1.5; }
+            }
+            if self.coerencia_estado_entidades
+                && self.coerencia_prompt_lex.contains(&lex)
+                && !ultimos(4).contains(&lex) {
+                score += 1.5;
+            }
+            cand.push((score, lex));
+        }
+        cand.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        cand.truncate(8);
+        if cand.is_empty() { return None; }
+        let max = cand[0].0;
+        let pesos: Vec<f64> = cand.iter().map(|(s, _)| ((s - max) / 0.7).exp()).collect();
+        let total: f64 = pesos.iter().sum();
+        let mut r = self.rng.f64() * total;
+        for (i, peso) in pesos.iter().enumerate() {
+            r -= peso;
+            if r <= 0.0 { return Some(cand[i].1); }
+        }
+        Some(cand[cand.len() - 1].1)
+    }
+
     /// Geração usando SNN + coesão semântica
     pub fn generate_with_snn(&mut self, seed: &[Token7], max_len: usize) -> Vec<Token7> {
         if self.snn.is_none() {
@@ -2388,6 +2445,9 @@ impl TripleGrammar {
             // clause do passo, antes de ela ser consumida pelo contexto.
             // A amostragem atual roda igual e consome o mesmo RNG; a
             // intervenção só substitui o lexema final.
+            let feixe_escolha = if self.coerencia_feixe_curto || self.coerencia_estado_entidades {
+                self.coerencia_feixe_escolha(&clause_dist, &out, seed_len)
+            } else { None };
             let coerencia_escolha = if self.coerencia_reranqueio
                 || (self.coerencia_portao_numero && !self.coerencia_prompt_tem_numero)
                 || self.portao_digito_ativo()
@@ -2418,7 +2478,13 @@ impl TripleGrammar {
                 self.sample_lex_full(refined.morph, refined.syn_func, refined.style, refined.morph_class(), cubo_lex)
             };
             let mut final_lex = self.restringir_lex(&syn_history, final_lex);
-            if self.coerencia_reranqueio {
+            if let Some(escolha) = feixe_escolha {
+                if self.coerencia_estado_entidades && self.coerencia_prompt_lex.contains(&escolha) {
+                    self.coerencia_entidades_escolhidas += 1;
+                }
+                final_lex = escolha;
+                self.coerencia_reranqueios += 1;
+            } else if self.coerencia_reranqueio {
                 if let Some((escolha, bonus)) = coerencia_escolha {
                     final_lex = escolha;
                     self.coerencia_reranqueios += 1;
