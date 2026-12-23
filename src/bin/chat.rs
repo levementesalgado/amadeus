@@ -37,6 +37,7 @@ struct Cfg {
     restrito: bool,
     diagnostico_mecanismo: bool,
     superficie_lex_morph: bool,
+    superficie_corrigida: bool,
     explore_gramatical_ponderado: bool,
     mistura_t2_multi_hop: bool,
     reset_geracao: bool,
@@ -90,6 +91,7 @@ fn parse_args() -> Cfg {
         restrito: false,
         diagnostico_mecanismo: false,
         superficie_lex_morph: false,
+        superficie_corrigida: false,
         explore_gramatical_ponderado: false,
         mistura_t2_multi_hop: false,
         reset_geracao: false,
@@ -123,6 +125,7 @@ fn parse_args() -> Cfg {
             "--restrito" => cfg.restrito = true,
             "--diagnostico-mecanismo" => cfg.diagnostico_mecanismo = true,
             "--superficie-lex-morph" => cfg.superficie_lex_morph = true,
+            "--superficie-lex-morph-corrigida" => { cfg.superficie_lex_morph = true; cfg.superficie_corrigida = true; }
             "--explore-gramatical-ponderado" => cfg.explore_gramatical_ponderado = true,
             "--mistura-t2-multi-hop" => cfg.mistura_t2_multi_hop = true,
             "--reset-geracao" => cfg.reset_geracao = true,
@@ -349,6 +352,7 @@ fn main() {
     g.restrito = cfg.restrito;
     g.diagnostico_mecanismo = cfg.diagnostico_mecanismo;
     g.realizacao_lex_morph = cfg.superficie_lex_morph;
+    g.superficie_corrigida = cfg.superficie_corrigida;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
     g.temp_cubo = cfg.temp_cubo;
@@ -489,8 +493,8 @@ fn main() {
         eprintln!("  [{:.1}s, {} tokens]", t.elapsed().as_secs_f64(), novos.len());
         if cfg.superficie_lex_morph {
             eprintln!(
-                "  [superfície lex+morph: acertos {} | fallbacks {}]",
-                g.superficie_acertos, g.superficie_fallbacks
+                "  [superfície lex+morph: acertos {} | fallbacks {} | reparos {}]",
+                g.superficie_acertos, g.superficie_fallbacks, g.superficie_reparos
             );
         }
         if cfg.diagnostico_mecanismo {
