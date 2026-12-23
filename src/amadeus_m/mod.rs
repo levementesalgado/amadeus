@@ -47,5 +47,6 @@ pub use underworld::Underworld;
 pub use compiler::Compiler;
 pub mod shard;
 pub mod clause_config;
+pub mod surface_config;
 pub mod compact;
 pub mod ctx_table;
