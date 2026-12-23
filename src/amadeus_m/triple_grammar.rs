@@ -444,6 +444,12 @@ pub struct TripleGrammar {
     /// Ordem 7, opt-in desligado: portão de número em inferência,
     /// ativo só quando o prompt não contém número.
     pub coerencia_portao_numero: bool,
+    /// Ordem 8, opt-in desligado: portão ampliado, bloqueia lexema cuja
+    /// qualquer forma emitível contém dígito, mesmo com número no prompt.
+    pub coerencia_portao_digito: bool,
+    /// Ordem 8, opt-in desligado: portão ampliado com exceção do prompt,
+    /// desarmado por dígito ou pedido numérico explícito no prompt.
+    pub coerencia_portao_digito_excecao: bool,
     /// Ordem 7, opt-in desligado: bônus para lexemas do prompt no
     /// reranqueio. Sem reranqueio não tem efeito, por desenho.
     pub coerencia_entidades: bool,
@@ -452,6 +458,10 @@ pub struct TripleGrammar {
     pub coerencia_prompt_lex: HashSet<u32>,
     /// Prompt contém forma numérica: desarma o portão de número.
     pub coerencia_prompt_tem_numero: bool,
+    /// Prompt pede número pelo léxico fechado da Ordem 8.
+    pub coerencia_prompt_pede_numero: bool,
+    /// Cache preguiçoso de lexemas com dígito em alguma forma emitível.
+    coerencia_lex_com_digito: Option<HashSet<u32>>,
     pub coerencia_reranqueios: u64,
     pub coerencia_numeros_bloqueados: u64,
     pub coerencia_entidades_escolhidas: u64,
@@ -527,9 +537,13 @@ impl TripleGrammar {
             parametros_massa: Default::default(),
             coerencia_reranqueio: false,
             coerencia_portao_numero: false,
+            coerencia_portao_digito: false,
+            coerencia_portao_digito_excecao: false,
             coerencia_entidades: false,
             coerencia_prompt_lex: HashSet::new(),
             coerencia_prompt_tem_numero: false,
+            coerencia_prompt_pede_numero: false,
+            coerencia_lex_com_digito: None,
             coerencia_reranqueios: 0,
             coerencia_numeros_bloqueados: 0,
             coerencia_entidades_escolhidas: 0,
@@ -2192,11 +2206,70 @@ impl TripleGrammar {
             .unwrap_or(false)
     }
 
+    /// Forma contendo dígito ASCII em qualquer posição, tipo
+    /// `18h27min`, `1942-43` ou `300px`. Ordem 8.
+    pub fn forma_com_digito(forma: &str) -> bool {
+        forma.bytes().any(|b| b.is_ascii_digit())
+    }
+
+    /// Prompt pede número pelo léxico fechado pré-registrado da Ordem 8,
+    /// ou contém dígito. Comparação em minúsculas, sem acento removido.
+    pub fn prompt_pede_numero(prompt: &str) -> bool {
+        if Self::forma_com_digito(prompt) {
+            return true;
+        }
+        let limpo: String = prompt
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect();
+        let texto = format!(" {} ", limpo.split_whitespace().collect::<Vec<_>>().join(" "));
+        [
+            "quantos", "quantas", "quanto", "quanta", "que ano", "a que horas",
+            "qual é a temperatura", "temperatura", "data", "ano", "hora", "horas",
+            "preço", "custa", "idade", "distância", "quilômetros", "gramas",
+            "metros", "litros", "por cento",
+        ]
+        .iter()
+        .any(|termo| texto.contains(&format!(" {termo} ")))
+    }
+
+    /// Portão ampliado ativo neste passo, já considerando a exceção.
+    fn portao_digito_ativo(&self) -> bool {
+        self.coerencia_portao_digito
+            || (self.coerencia_portao_digito_excecao
+                && !self.coerencia_prompt_tem_numero
+                && !self.coerencia_prompt_pede_numero)
+    }
+
+    /// Lexema bloqueado pelo portão ampliado: alguma forma emitível,
+    /// `lex_forms` ou par lex/morph, contém dígito. Cache preguiçoso
+    /// construído uma vez; inventário não muda durante a geração.
+    fn lex_com_digito(&mut self, lex: u32) -> bool {
+        if self.coerencia_lex_com_digito.is_none() {
+            let mut conjunto: HashSet<u32> = HashSet::new();
+            for (id, forma) in self.lex_forms.iter().enumerate() {
+                if Self::forma_com_digito(forma) {
+                    conjunto.insert(id as u32);
+                }
+            }
+            for (&(id, _), forma) in &self.id_morph_form {
+                if Self::forma_com_digito(forma) {
+                    conjunto.insert(id);
+                }
+            }
+            self.coerencia_lex_com_digito = Some(conjunto);
+        }
+        self.coerencia_lex_com_digito
+            .as_ref()
+            .is_some_and(|c| c.contains(&lex))
+    }
+
     /// Escolha pontuada da Ordem 7 sobre a distribuição clause do
     /// passo. Determinística, sem RNG. Devolve também se a escolha
     /// foi lexema do prompt com bônus aplicado.
     fn coerencia_escolha(
-        &self,
+        &mut self,
         dist: &HashMap<u32, f32>,
         out: &[Token7],
         seed_len: usize,
@@ -2207,12 +2280,22 @@ impl TripleGrammar {
             &gerados[ini..]
         };
         let portao = self.coerencia_portao_numero && !self.coerencia_prompt_tem_numero;
+        let portao_digito = self.portao_digito_ativo();
+        // Pré-computa bloqueados do suporte para não emprestar self no laço.
+        let bloqueados: HashSet<u32> = if portao_digito {
+            dist.keys().copied().filter(|&lex| self.lex_com_digito(lex)).collect()
+        } else {
+            HashSet::new()
+        };
         let mut melhor: Option<(f64, u32, bool)> = None;
         for (&lex, &prob) in dist {
             if lex == 0 || !(prob > 0.0) {
                 continue;
             }
             if portao && self.lex_numerico(lex) {
+                continue;
+            }
+            if bloqueados.contains(&lex) {
                 continue;
             }
             let mut score = (prob as f64).ln();
@@ -2307,6 +2390,7 @@ impl TripleGrammar {
             // intervenção só substitui o lexema final.
             let coerencia_escolha = if self.coerencia_reranqueio
                 || (self.coerencia_portao_numero && !self.coerencia_prompt_tem_numero)
+                || self.portao_digito_ativo()
             {
                 self.coerencia_escolha(&clause_dist, &out, seed_len)
             } else {
@@ -2342,9 +2426,10 @@ impl TripleGrammar {
                         self.coerencia_entidades_escolhidas += 1;
                     }
                 }
-            } else if self.coerencia_portao_numero
+            } else if (self.coerencia_portao_numero
                 && !self.coerencia_prompt_tem_numero
-                && self.lex_numerico(final_lex)
+                && self.lex_numerico(final_lex))
+                || (self.portao_digito_ativo() && self.lex_com_digito(final_lex))
             {
                 if let Some((escolha, _)) = coerencia_escolha {
                     final_lex = escolha;
@@ -4882,6 +4967,31 @@ mod mecanismo_optin_tests {
         assert!(TripleGrammar::forma_numerica("3,14"));
         assert!(!TripleGrammar::forma_numerica("casa"));
         assert!(!TripleGrammar::forma_numerica("."));
+        // Ordem 8: forma com dígito e portão ampliado.
+        assert!(TripleGrammar::forma_com_digito("18h27min"));
+        assert!(TripleGrammar::forma_com_digito("1942-43"));
+        assert!(!TripleGrammar::forma_com_digito("casa"));
+        assert!(TripleGrammar::prompt_pede_numero("quantos gramas de farinha"));
+        assert!(TripleGrammar::prompt_pede_numero("em 1822"));
+        assert!(!TripleGrammar::prompt_pede_numero("a gravidade mantém os planetas"));
+        let mut g8 = TripleGrammar::new(3);
+        g8.lex_forms = vec![".".into(), "casa".into(), "18h27min".into(), "rio".into()];
+        g8.id_morph_form.insert((3, 1), "rio2".into());
+        let dist8: HashMap<u32, f32> = HashMap::from([(1, 0.05), (2, 0.50), (3, 0.40)]);
+        let seed8 = vec![Token7::new(1, 0)];
+        g8.coerencia_portao_digito = true;
+        // 18h27min sai e rio sai porque alguma forma lex/morph tem dígito.
+        assert_eq!(g8.coerencia_escolha(&dist8, &seed8, 1), Some((1, false)));
+        assert!(g8.lex_com_digito(2));
+        assert!(g8.lex_com_digito(3));
+        assert!(!g8.lex_com_digito(1));
+        // Exceção desarma com pedido numérico no prompt.
+        g8.coerencia_portao_digito = false;
+        g8.coerencia_portao_digito_excecao = true;
+        g8.coerencia_prompt_pede_numero = true;
+        assert_eq!(g8.coerencia_escolha(&dist8, &seed8, 1), Some((2, false)));
+        g8.coerencia_prompt_pede_numero = false;
+        assert_eq!(g8.coerencia_escolha(&dist8, &seed8, 1), Some((1, false)));
     }
 
     #[test]

@@ -53,6 +53,8 @@ struct Cfg {
     clause: OpcoesClause,
     coerencia_reranqueio: bool,
     coerencia_portao_numero: bool,
+    coerencia_portao_digito: bool,
+    coerencia_portao_digito_excecao: bool,
     coerencia_entidades: bool,
     /// Modelo instruct do Ollama; `Some` liga o modo híbrido (AMADEUS
     /// recupera o contexto lexical e o instruct responde).
@@ -109,6 +111,8 @@ fn parse_args() -> Cfg {
         clause: OpcoesClause::default(),
         coerencia_reranqueio: false,
         coerencia_portao_numero: false,
+        coerencia_portao_digito: false,
+        coerencia_portao_digito_excecao: false,
         coerencia_entidades: false,
         instruct: std::env::var("AMADEUS_INSTRUCT").ok(),
         historico: 256,
@@ -138,6 +142,8 @@ fn parse_args() -> Cfg {
             "--hier-shards" => cfg.hier_shards = true,
             "--coerencia-reranqueio" => cfg.coerencia_reranqueio = true,
             "--coerencia-portao-numero" => cfg.coerencia_portao_numero = true,
+            "--coerencia-portao-digito" => cfg.coerencia_portao_digito = true,
+            "--coerencia-portao-digito-excecao" => cfg.coerencia_portao_digito_excecao = true,
             "--coerencia-entidades" => cfg.coerencia_entidades = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
@@ -177,7 +183,8 @@ fn parse_args() -> Cfg {
                      \x20     [--trunca-fronteira-clausula] [--sem-trunca-fronteira-clausula]\n\
                      \x20     [--legado-clause]\n\
                      \x20     [--coerencia-reranqueio] [--coerencia-portao-numero]\n\
-                     \x20     [--coerencia-entidades]\n\
+                     \x20     [--coerencia-entidades] [--coerencia-portao-digito]\n\
+                     \x20     [--coerencia-portao-digito-excecao]\n\
                      \x20     [--instruct MODELO]   (híbrido: Ollama responde, AMADEUS dá contexto)"
                 );
                 std::process::exit(0);
@@ -272,6 +279,12 @@ fn gerar_bloco(g: &mut TripleGrammar, entrada: &[Token7], n: usize, cfg: &Cfg) -
             .map(|f| TripleGrammar::forma_numerica(f))
             .unwrap_or(false)
     });
+    let texto_prompt: Vec<String> = entrada
+        .iter()
+        .filter_map(|t| g.lex_forms.get(t.lex as usize).cloned())
+        .collect();
+    g.coerencia_prompt_pede_numero =
+        TripleGrammar::prompt_pede_numero(&texto_prompt.join(" "));
     if !cfg.sem_snn && g.snn.is_some() {
         g.generate_with_snn(entrada, n)
     } else if cfg.dois_fases {
@@ -374,6 +387,8 @@ fn main() {
     g.superficie_corrigida = cfg.superficie.corrigida;
     g.coerencia_reranqueio = cfg.coerencia_reranqueio;
     g.coerencia_portao_numero = cfg.coerencia_portao_numero;
+    g.coerencia_portao_digito = cfg.coerencia_portao_digito;
+    g.coerencia_portao_digito_excecao = cfg.coerencia_portao_digito_excecao;
     g.coerencia_entidades = cfg.coerencia_entidades;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;

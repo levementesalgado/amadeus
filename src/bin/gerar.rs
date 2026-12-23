@@ -104,6 +104,8 @@ struct Cfg {
     clause: OpcoesClause,
     coerencia_reranqueio: bool,
     coerencia_portao_numero: bool,
+    coerencia_portao_digito: bool,
+    coerencia_portao_digito_excecao: bool,
     coerencia_entidades: bool,
     coerencia_parada_natural: bool,
     prompt: String,
@@ -143,6 +145,7 @@ fn uso() -> ! {
          \x20      --legado-clause\n\
          \x20      --coerencia-reranqueio --coerencia-portao-numero\n\
          \x20      --coerencia-entidades --coerencia-parada-natural\n\
+         \x20      --coerencia-portao-digito --coerencia-portao-digito-excecao\n\
          \n\
          --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
          \x20        dentro do suporte coeso. 0 = coesão pura (padrão).\n\
@@ -195,6 +198,8 @@ fn parse_args() -> Cfg {
         clause: OpcoesClause::default(),
         coerencia_reranqueio: false,
         coerencia_portao_numero: false,
+        coerencia_portao_digito: false,
+        coerencia_portao_digito_excecao: false,
         coerencia_entidades: false,
         coerencia_parada_natural: false,
         prompt: String::new(),
@@ -233,6 +238,8 @@ fn parse_args() -> Cfg {
             "--hier-shards" => cfg.hier_shards = true,
             "--coerencia-reranqueio" => cfg.coerencia_reranqueio = true,
             "--coerencia-portao-numero" => cfg.coerencia_portao_numero = true,
+            "--coerencia-portao-digito" => cfg.coerencia_portao_digito = true,
+            "--coerencia-portao-digito-excecao" => cfg.coerencia_portao_digito_excecao = true,
             "--coerencia-entidades" => cfg.coerencia_entidades = true,
             "--coerencia-parada-natural" => cfg.coerencia_parada_natural = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
@@ -699,6 +706,8 @@ fn main() {
     g.superficie_corrigida = cfg.superficie.corrigida;
     g.coerencia_reranqueio = cfg.coerencia_reranqueio;
     g.coerencia_portao_numero = cfg.coerencia_portao_numero;
+    g.coerencia_portao_digito = cfg.coerencia_portao_digito;
+    g.coerencia_portao_digito_excecao = cfg.coerencia_portao_digito_excecao;
     g.coerencia_entidades = cfg.coerencia_entidades;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
@@ -788,6 +797,7 @@ fn main() {
         .prompt
         .split_whitespace()
         .any(|w| TripleGrammar::forma_numerica(w.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ',')));
+    g.coerencia_prompt_pede_numero = TripleGrammar::prompt_pede_numero(&cfg.prompt);
 
     if cfg.verboso {
         let ids: Vec<String> = seed
@@ -970,7 +980,7 @@ fn main() {
             g.superficie_reparos
         );
     }
-    if cfg.coerencia_reranqueio || cfg.coerencia_portao_numero || cfg.coerencia_entidades {
+    if cfg.coerencia_reranqueio || cfg.coerencia_portao_numero || cfg.coerencia_entidades || cfg.coerencia_portao_digito || cfg.coerencia_portao_digito_excecao {
         println!(
             "▸ coerência Ordem 7: reranqueios {} | números bloqueados {} | entidades escolhidas {}",
             g.coerencia_reranqueios, g.coerencia_numeros_bloqueados, g.coerencia_entidades_escolhidas
