@@ -356,6 +356,7 @@ pub fn escrever_shard_registros(
 pub const MANIFESTO_CONSOLIDADO_ARQUIVO: &str = "consolidado-clause.json";
 pub const MANIFESTO_CONSOLIDADO_SCHEMA: &str = "amadeus.consolidado-clause";
 pub const MANIFESTO_CONSOLIDADO_VERSAO: u32 = 1;
+pub const CACHE_VALIDACAO_CONSOLIDADO_ARQUIVO: &str = ".consolidado-validacao-cache.json";
 
 /// Marcador sidecar de um diretório clause consolidado.
 ///
@@ -494,6 +495,29 @@ impl ManifestoConsolidado {
         Ok(())
     }
 
+
+    /// Valida o GGUF usando cache local de metadados quando possível.
+    ///
+    /// O hash completo de um GGUF de 1,25 GB custa segundos e tornava o
+    /// consolidado mais lento que o legado em geração curta. A ferramenta
+    /// de migração/verificação sempre faz hash completo e grava este cache.
+    /// O loader só pula o hash se caminho canônico, tamanho, mtime, inode,
+    /// dispositivo, hash do manifesto e hash esperado continuarem iguais.
+    /// É cache de desempenho local, não prova criptográfica nova:
+    /// `AMADEUS_CONSOLIDADO_HASH_COMPLETO=1` força o hash completo.
+    pub fn validar_modelo_com_cache(&self, dir: &Path, modelo: &Path) -> std::io::Result<()> {
+        self.validar()?;
+        if std::env::var("AMADEUS_CONSOLIDADO_HASH_COMPLETO").is_ok_and(|v| v == "1") {
+            return self.validar_modelo(modelo);
+        }
+        if cache_validacao_confere(dir, modelo, &self.modelo_sha256) {
+            return Ok(());
+        }
+        self.validar_modelo(modelo)?;
+        let _ = gravar_cache_validacao(dir, modelo, &self.modelo_sha256);
+        Ok(())
+    }
+
     pub fn validar_diretorio(&self, dir: &Path) -> std::io::Result<()> {
         self.validar()?;
         let mut encontrados: Vec<String> = Vec::new();
@@ -545,6 +569,100 @@ impl ManifestoConsolidado {
         }
         Ok(())
     }
+}
+
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CacheValidacaoConsolidado {
+    modelo_canonico: String,
+    modelo_bytes: u64,
+    modelo_mtime_ns: u128,
+    modelo_inode: u64,
+    modelo_dispositivo: u64,
+    modelo_sha256: String,
+    manifesto_sha256: String,
+}
+
+fn metadados_modelo(modelo: &Path) -> std::io::Result<(String, u64, u128, u64, u64)> {
+    let canonico = modelo.canonicalize()?;
+    let meta = std::fs::metadata(&canonico)?;
+    let mtime_ns = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let (inode, dispositivo) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino(), meta.dev())
+    };
+    #[cfg(not(unix))]
+    let (inode, dispositivo) = (0, 0);
+    Ok((
+        canonico.to_string_lossy().into_owned(),
+        meta.len(),
+        mtime_ns,
+        inode,
+        dispositivo,
+    ))
+}
+
+fn manifesto_sha256(dir: &Path) -> Option<String> {
+    sha256_arquivo(&caminho_manifesto_consolidado(dir)).ok()
+}
+
+fn cache_validacao_confere(dir: &Path, modelo: &Path, modelo_sha256: &str) -> bool {
+    let Some(manifesto_sha256) = manifesto_sha256(dir) else {
+        return false;
+    };
+    let Ok(texto) = std::fs::read_to_string(dir.join(CACHE_VALIDACAO_CONSOLIDADO_ARQUIVO)) else {
+        return false;
+    };
+    let Ok(cache) = serde_json::from_str::<CacheValidacaoConsolidado>(&texto) else {
+        return false;
+    };
+    let Ok((canonico, bytes, mtime_ns, inode, dispositivo)) = metadados_modelo(modelo) else {
+        return false;
+    };
+    cache.modelo_canonico == canonico
+        && cache.modelo_bytes == bytes
+        && cache.modelo_mtime_ns == mtime_ns
+        && cache.modelo_inode == inode
+        && cache.modelo_dispositivo == dispositivo
+        && cache.modelo_sha256 == modelo_sha256
+        && cache.manifesto_sha256 == manifesto_sha256
+}
+
+pub fn gravar_cache_validacao(
+    dir: &Path,
+    modelo: &Path,
+    modelo_sha256: &str,
+) -> std::io::Result<PathBuf> {
+    let (canonico, bytes, mtime_ns, inode, dispositivo) = metadados_modelo(modelo)?;
+    let manifesto_sha256 = manifesto_sha256(dir)
+        .ok_or_else(|| erro_manifesto("manifesto consolidado ausente para cache"))?;
+    let cache = CacheValidacaoConsolidado {
+        modelo_canonico: canonico,
+        modelo_bytes: bytes,
+        modelo_mtime_ns: mtime_ns,
+        modelo_inode: inode,
+        modelo_dispositivo: dispositivo,
+        modelo_sha256: modelo_sha256.into(),
+        manifesto_sha256,
+    };
+    let destino = dir.join(CACHE_VALIDACAO_CONSOLIDADO_ARQUIVO);
+    let temporario = dir.join(format!(
+        "{CACHE_VALIDACAO_CONSOLIDADO_ARQUIVO}.tmp-{}",
+        std::process::id()
+    ));
+    std::fs::write(
+        &temporario,
+        serde_json::to_string_pretty(&cache)
+            .map_err(|e| erro_manifesto(format!("serializar cache de validação: {e}")))?,
+    )?;
+    std::fs::rename(&temporario, &destino)?;
+    Ok(destino)
 }
 
 /// Lê o marcador, se existir. Ausência é legado. Presença ilegível,
@@ -1067,6 +1185,43 @@ mod tests {
         .unwrap();
         let erro = ler_manifesto_consolidado(&dir).unwrap_err().to_string();
         assert!(erro.contains("v99"), "{erro}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn cache_validacao_exige_metadados_e_manifesto_iguais() {
+        let dir = std::env::temp_dir().join(format!(
+            "amadeus-cache-consolidado-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let modelo = dir.join("modelo.gguf");
+        std::fs::write(&modelo, b"modelo").unwrap();
+        let hash = sha256_arquivo(&modelo).unwrap();
+        let manifesto = ManifestoConsolidado {
+            schema: MANIFESTO_CONSOLIDADO_SCHEMA.into(),
+            versao: MANIFESTO_CONSOLIDADO_VERSAO,
+            inclui_pending: true,
+            inclui_table: true,
+            buckets: Some(1),
+            contextos: 0,
+            candidatos: 0,
+            bytes_shards: 0,
+            arquivos: vec![],
+            modelo_sha256: hash.clone(),
+            ferramenta: "teste".into(),
+            criado_em: "2026-12-23T00:00:00Z".into(),
+            adocao: None,
+        };
+        escrever_manifesto_consolidado(&dir, &manifesto).unwrap();
+        manifesto.validar_modelo_com_cache(&dir, &modelo).unwrap();
+        assert!(cache_validacao_confere(&dir, &modelo, &hash));
+        std::fs::write(&modelo, b"outro modelo maior").unwrap();
+        assert!(!cache_validacao_confere(&dir, &modelo, &hash));
+        assert!(manifesto.validar_modelo_com_cache(&dir, &modelo).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
