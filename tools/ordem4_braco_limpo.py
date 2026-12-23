@@ -555,6 +555,7 @@ def main() -> int:
     p.add_argument("--saida-json", type=Path, required=True)
     p.add_argument("--trabalhadores", type=int, default=1)
     p.add_argument("--modos", default="")
+    p.add_argument("--flag-branch", action="append", default=[])
     p.add_argument("--retomar", action="store_true")
     p.set_defaults(func=equivalencia_ordem3)
     args = parser.parse_args()
