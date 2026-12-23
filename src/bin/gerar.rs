@@ -55,6 +55,7 @@ use amadeus::amadeus_m::morph_vocab::AffixVocabulary;
 use amadeus::amadeus_m::syntax::assign_dependencies;
 use amadeus::amadeus_m::token7::{Token7, morph_from_class, SUB_MORPH_CONT};
 use amadeus::amadeus_m::clause_config::OpcoesClause;
+use amadeus::amadeus_m::portao_config::OpcoesPortaoDigito;
 use amadeus::amadeus_m::surface_config::OpcoesSuperficie;
 use amadeus::amadeus_m::triple_grammar::TripleGrammar;
 use std::collections::HashMap;
@@ -104,8 +105,7 @@ struct Cfg {
     clause: OpcoesClause,
     coerencia_reranqueio: bool,
     coerencia_portao_numero: bool,
-    coerencia_portao_digito: bool,
-    coerencia_portao_digito_excecao: bool,
+    portao_digito: OpcoesPortaoDigito,
     coerencia_entidades: bool,
     coerencia_parada_natural: bool,
     prompt: String,
@@ -146,6 +146,7 @@ fn uso() -> ! {
          \x20      --coerencia-reranqueio --coerencia-portao-numero\n\
          \x20      --coerencia-entidades --coerencia-parada-natural\n\
          \x20      --coerencia-portao-digito --coerencia-portao-digito-excecao\n\
+         \x20      --sem-coerencia-portao-digito --sem-portao-digito\n\
          \n\
          --ctx W: peso do contexto no modo SNN (0 a 1; 1 = só contexto)\n\
          \x20        dentro do suporte coeso. 0 = coesão pura (padrão).\n\
@@ -198,8 +199,7 @@ fn parse_args() -> Cfg {
         clause: OpcoesClause::default(),
         coerencia_reranqueio: false,
         coerencia_portao_numero: false,
-        coerencia_portao_digito: false,
-        coerencia_portao_digito_excecao: false,
+        portao_digito: OpcoesPortaoDigito::default(),
         coerencia_entidades: false,
         coerencia_parada_natural: false,
         prompt: String::new(),
@@ -238,8 +238,9 @@ fn parse_args() -> Cfg {
             "--hier-shards" => cfg.hier_shards = true,
             "--coerencia-reranqueio" => cfg.coerencia_reranqueio = true,
             "--coerencia-portao-numero" => cfg.coerencia_portao_numero = true,
-            "--coerencia-portao-digito" => cfg.coerencia_portao_digito = true,
-            "--coerencia-portao-digito-excecao" => cfg.coerencia_portao_digito_excecao = true,
+            "--coerencia-portao-digito" => cfg.portao_digito.ligar_total(),
+            "--coerencia-portao-digito-excecao" => cfg.portao_digito.ligar_excecao(),
+            "--sem-coerencia-portao-digito" | "--sem-portao-digito" => cfg.portao_digito.reverter_sem_portao(),
             "--coerencia-entidades" => cfg.coerencia_entidades = true,
             "--coerencia-parada-natural" => cfg.coerencia_parada_natural = true,
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
@@ -706,8 +707,8 @@ fn main() {
     g.superficie_corrigida = cfg.superficie.corrigida;
     g.coerencia_reranqueio = cfg.coerencia_reranqueio;
     g.coerencia_portao_numero = cfg.coerencia_portao_numero;
-    g.coerencia_portao_digito = cfg.coerencia_portao_digito;
-    g.coerencia_portao_digito_excecao = cfg.coerencia_portao_digito_excecao;
+    g.coerencia_portao_digito = cfg.portao_digito.total;
+    g.coerencia_portao_digito_excecao = cfg.portao_digito.excecao;
     g.coerencia_entidades = cfg.coerencia_entidades;
     g.explore_gramatical_ponderado = cfg.explore_gramatical_ponderado;
     g.mistura_t2_multi_hop = cfg.mistura_t2_multi_hop;
@@ -980,7 +981,7 @@ fn main() {
             g.superficie_reparos
         );
     }
-    if cfg.coerencia_reranqueio || cfg.coerencia_portao_numero || cfg.coerencia_entidades || cfg.coerencia_portao_digito || cfg.coerencia_portao_digito_excecao {
+    if cfg.coerencia_reranqueio || cfg.coerencia_portao_numero || cfg.coerencia_entidades || cfg.portao_digito.total || cfg.portao_digito.excecao {
         println!(
             "▸ coerência Ordem 7: reranqueios {} | números bloqueados {} | entidades escolhidas {}",
             g.coerencia_reranqueios, g.coerencia_numeros_bloqueados, g.coerencia_entidades_escolhidas
@@ -1014,6 +1015,7 @@ fn main() {
         );
         println!("▸ {}", cfg.clause.diagnostico(&g.hier.clause));
         println!("▸ {}", cfg.superficie.diagnostico());
+        println!("▸ {}", cfg.portao_digito.diagnostico());
         println!(
             "▸ explore por etapa: cubo={}/{} t2={}/{} t3={}/{} snn={}/{} fatorado={}/{}",
             g.hier.clause.explore_disparos,
