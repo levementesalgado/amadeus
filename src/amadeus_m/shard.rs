@@ -374,6 +374,7 @@ pub struct ManifestoConsolidado {
     pub contextos: usize,
     pub candidatos: usize,
     pub bytes_shards: u64,
+    pub arquivos: Vec<ArquivoConsolidado>,
     pub modelo_sha256: String,
     pub ferramenta: String,
     pub criado_em: String,
@@ -381,6 +382,15 @@ pub struct ManifestoConsolidado {
     /// depois de prova explícita contra o diretório legado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adocao: Option<AdocaoConsolidadoAntigo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArquivoConsolidado {
+    pub nome: String,
+    pub bytes: u64,
+    pub contextos: usize,
+    pub candidatos: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -435,6 +445,33 @@ impl ManifestoConsolidado {
                 "manifesto consolidado com modelo_sha256 inválido",
             ));
         }
+        let mut nomes = std::collections::HashSet::new();
+        let mut soma_contextos = 0usize;
+        let mut soma_candidatos = 0usize;
+        let mut soma_bytes = 0u64;
+        for arquivo in &self.arquivos {
+            let nome_valido = arquivo
+                .nome
+                .strip_suffix(".cuboshard")
+                .is_some_and(|base| !base.is_empty() && base.bytes().all(|b| b.is_ascii_digit()));
+            if !nome_valido || !nomes.insert(&arquivo.nome) {
+                return Err(erro_manifesto(format!(
+                    "manifesto consolidado com arquivo inválido ou duplicado: {}",
+                    arquivo.nome
+                )));
+            }
+            soma_contextos += arquivo.contextos;
+            soma_candidatos += arquivo.candidatos;
+            soma_bytes += arquivo.bytes;
+        }
+        if soma_contextos != self.contextos
+            || soma_candidatos != self.candidatos
+            || soma_bytes != self.bytes_shards
+        {
+            return Err(erro_manifesto(
+                "manifesto consolidado com totais divergentes da lista de arquivos",
+            ));
+        }
         if self.ferramenta.trim().is_empty() || self.criado_em.trim().is_empty() {
             return Err(erro_manifesto(
                 "manifesto consolidado sem ferramenta ou criado_em",
@@ -457,8 +494,38 @@ impl ManifestoConsolidado {
         Ok(())
     }
 
+    pub fn validar_diretorio(&self, dir: &Path) -> std::io::Result<()> {
+        self.validar()?;
+        let mut encontrados: Vec<String> = Vec::new();
+        for entrada in std::fs::read_dir(dir)? {
+            let entrada = entrada?;
+            let nome = entrada.file_name().to_string_lossy().into_owned();
+            if nome
+                .strip_suffix(".cuboshard")
+                .is_some_and(|base| !base.is_empty() && base.bytes().all(|b| b.is_ascii_digit()))
+            {
+                encontrados.push(nome);
+            }
+        }
+        encontrados.sort();
+        let mut esperados: Vec<String> = self.arquivos.iter().map(|a| a.nome.clone()).collect();
+        esperados.sort();
+        if encontrados != esperados {
+            return Err(erro_manifesto(format!(
+                "manifesto consolidado diverge dos arquivos canônicos em {}: manifesto {esperados:?}; diretório {encontrados:?}",
+                dir.display()
+            )));
+        }
+        Ok(())
+    }
+
     pub fn validar_store(&self, store: &ShardStore) -> std::io::Result<()> {
         self.validar()?;
+        if store.arquivos() != self.arquivos {
+            return Err(erro_manifesto(
+                "manifesto consolidado diverge da lista de shards abertos",
+            ));
+        }
         let contextos = store.total_contexts();
         let candidatos = store.total_candidates_header();
         let bytes = store.bytes_on_disk();
@@ -870,6 +937,25 @@ impl ShardStore {
         self.shards.iter().map(|s| s.n_cands).sum()
     }
 
+    pub fn arquivos(&self) -> Vec<ArquivoConsolidado> {
+        let mut arquivos: Vec<ArquivoConsolidado> = self
+            .shards
+            .iter()
+            .map(|s| ArquivoConsolidado {
+                nome: s
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                bytes: s.path.metadata().map(|m| m.len()).unwrap_or(0),
+                contextos: s.n_ctx,
+                candidatos: s.n_cands,
+            })
+            .collect();
+        arquivos.sort_by(|a, b| a.nome.cmp(&b.nome));
+        arquivos
+    }
+
     /// Bytes ocupados pelos arquivos de shard.
     pub fn bytes_on_disk(&self) -> u64 {
         self.shards
@@ -976,7 +1062,7 @@ mod tests {
         assert!(ler_manifesto_consolidado(&dir).is_err());
         std::fs::write(
             caminho_manifesto_consolidado(&dir),
-            r#"{"schema":"amadeus.consolidado-clause","versao":99,"inclui_pending":true,"inclui_table":true,"buckets":128,"contextos":0,"candidatos":0,"bytes_shards":0,"modelo_sha256":"0000000000000000000000000000000000000000000000000000000000000000","ferramenta":"teste","criado_em":"2026-12-23T00:00:00Z"}"#,
+            r#"{"schema":"amadeus.consolidado-clause","versao":99,"inclui_pending":true,"inclui_table":true,"buckets":128,"contextos":0,"candidatos":0,"bytes_shards":0,"arquivos":[],"modelo_sha256":"0000000000000000000000000000000000000000000000000000000000000000","ferramenta":"teste","criado_em":"2026-12-23T00:00:00Z"}"#,
         )
         .unwrap();
         let erro = ler_manifesto_consolidado(&dir).unwrap_err().to_string();

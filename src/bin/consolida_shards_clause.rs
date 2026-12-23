@@ -182,6 +182,9 @@ fn verificar(cfg: &Cfg) {
     }
     let mut store = ShardStore::open_dir(&cfg.shards)
         .unwrap_or_else(|e| sair_erro("ao abrir shards", e));
+    if let Err(e) = manifesto.validar_diretorio(&cfg.shards) {
+        sair_erro("na verificação", e);
+    }
     if let Err(e) = manifesto.validar_store(&store) {
         sair_erro("na verificação", e);
     }
@@ -248,6 +251,7 @@ fn adotar_antigo(cfg: &Cfg) {
     let contextos_candidato = candidato.total_contexts();
     let candidatos_candidato = candidato.total_candidates_header();
     let bytes_candidato = candidato.bytes_on_disk();
+    let arquivos_candidato = candidato.arquivos();
     if contextos_candidato == 0 {
         sair_erro("na adoção", "candidato sem contextos clause");
     }
@@ -364,6 +368,7 @@ fn adotar_antigo(cfg: &Cfg) {
         contextos: contextos_candidato,
         candidatos: candidatos_candidato,
         bytes_shards: bytes_candidato,
+        arquivos: arquivos_candidato,
         modelo_sha256,
         ferramenta: ferramenta(&cfg.ferramenta_commit),
         criado_em: agora_iso8601_utc(),
@@ -590,6 +595,12 @@ fn main() {
         eprintln!("erro ao hashear modelo: {e}");
         std::process::exit(1);
     });
+    let lista_arquivos_depois = ShardStore::open_dir(&saida)
+        .map(|store| store.arquivos())
+        .unwrap_or_else(|e| {
+            eprintln!("erro ao reler shards consolidados para manifesto: {e}");
+            std::process::exit(1);
+        });
     let manifesto = ManifestoConsolidado {
         schema: MANIFESTO_CONSOLIDADO_SCHEMA.into(),
         versao: MANIFESTO_CONSOLIDADO_VERSAO,
@@ -599,6 +610,7 @@ fn main() {
         contextos: contextos_depois,
         candidatos: candidatos_depois,
         bytes_shards: bytes_depois,
+        arquivos: lista_arquivos_depois,
         modelo_sha256: modelo_sha256.clone(),
         ferramenta: ferramenta(&cfg.ferramenta_commit),
         criado_em: agora_iso8601_utc(),

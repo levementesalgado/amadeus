@@ -3447,7 +3447,11 @@ impl TripleGrammar {
                     Err(e) if manifesto.is_some() => return Err(e),
                     Err(e) => eprintln!("  WARN: shards em {}: {e}", dir.display()),
                 }
-                if self.hier_shards_opt_in {
+                if self.hier_shards_opt_in && manifesto.is_some() {
+                    eprintln!(
+                        "  aviso: --hier-shards ignorado em consolidado com marcador; prefixados não são declarados pelo manifesto clause"
+                    );
+                } else if self.hier_shards_opt_in {
                     for (nome, cube) in [
                         ("sentence", &mut self.hier.sentence),
                         ("paragraph", &mut self.hier.paragraph),
@@ -3470,6 +3474,24 @@ impl TripleGrammar {
         // houver shards. O blob é ~97% do arquivo e vira ~2,9 GB de HashMap
         // em RAM; com spill, fica em disco e o acesso passa por mmap. O limiar
         // evita o custo de disco para modelos pequenos.
+        if self.shard_dir.is_none() && ctx_count >= SPILL_MIN_CTX {
+            let stem = std::path::Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "modelo".into());
+            let dir_padrao = std::path::PathBuf::from(format!("{stem}_shards"));
+            if dir_padrao.is_dir()
+                && crate::amadeus_m::shard::ler_manifesto_consolidado(&dir_padrao)?.is_some()
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "consolidado com marcador no diretório padrão {}; passe --shards explícito para anexar, migração para spill não vai sobrescrever",
+                        dir_padrao.display()
+                    ),
+                ));
+            }
+        }
         if self.hier.clause.shards.is_none() && ctx_count >= SPILL_MIN_CTX {
             let dir = self
                 .shard_dir

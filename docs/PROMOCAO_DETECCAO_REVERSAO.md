@@ -41,6 +41,9 @@ por arquivo temporário e rename no mesmo diretório. Schema v1:
   "contextos": 0,
   "candidatos": 0,
   "bytes_shards": 0,
+  "arquivos": [
+    {"nome": "00000.cuboshard", "bytes": 0, "contextos": 0, "candidatos": 0}
+  ],
   "modelo_sha256": "64 hex minúsculos",
   "ferramenta": "consolida_shards_clause@commit-ou-desconhecido",
   "criado_em": "2026-12-23T00:00:00Z"
@@ -57,6 +60,8 @@ O loader valida, quando o marcador existe:
 - `inclui_pending` e `inclui_table` verdadeiros;
 - buckets entre 1 e 4096, quando presentes;
 - contextos, candidatos e bytes contra os cabeçalhos e arquivos do diretório;
+- conjunto exato de arquivos canônicos contra a lista `arquivos`, com nome,
+  bytes, contextos e candidatos por arquivo;
 - SHA-256 do GGUF carregado contra `modelo_sha256`;
 - campos desconhecidos são recusados.
 
@@ -69,15 +74,20 @@ caminho legado.
 
 ## Semântica de consulta
 
-Com marcador, os shards são a fonte clause completa:
+Com marcador, os shards são a fonte clause completa do GGUF de origem:
 
-- `pending` e `table` do GGUF não entram de novo;
-- com soma ligada, somam somente fontes shard da chave;
-- com soma desligada, vale o primeiro acerto entre shards, sem fallback para
-  `table`;
-- cache de massa e contrafactual somado contam somente fontes shard;
+- `pending` e `table` do GGUF de origem não entram de novo;
+- anexar consolidado com `pending` não vazio é recusado por ambiguidade;
+- `pending` pós-carga é aprendizado novo: `train` e `reinforce` escrevem nele
+  e ele soma por cima dos shards, sem reintroduzir `table`;
+- com soma ligada, somam `pending` pós-carga e fontes shard da chave;
+- com soma desligada, `pending` pós-carga soma ao primeiro shard que acerta,
+  sem fallback para `table`;
+- cache de massa e contrafactual somado excluem `table` e incluem somente
+  `pending` pós-carga e shards;
 - spill e flush são recusados, porque escrever shard novo invalidaria o
-  manifesto. Consolidado é artefato de inferência somente leitura.
+  manifesto. Consolidado em disco é somente leitura; aprendizado novo fica
+  em RAM até nova consolidação a partir do legado.
 
 Reversão fiel da leitura parcial histórica exige diretório legado.
 `--legado-clause` sobre consolidado restaura parâmetros históricos, mas não
@@ -85,7 +95,10 @@ recria as fontes separadas que já foram somadas no artefato. Os binários
 avisam esse caso.
 
 Prefixos sentence, paragraph e text não leem o manifesto clause. O marcador
-vale somente para o diretório clause canônico.
+vale somente para o diretório clause canônico. Com marcador, `--hier-shards`
+é ignorado com aviso, porque prefixados não são declarados pelo manifesto.
+Consolidado com marcador no diretório padrão `<stem>_shards`, sem `--shards`
+explícito, é erro: migração para spill não pode sobrescrever o artefato.
 
 ## Flags em `gerar` e `chat`
 
@@ -175,9 +188,10 @@ tamanho ou contagem de arquivos.
   consolidado nas Ordens 3 e 4. Ligar soma em binário antigo sobre
   consolidado continua contando `pending` e `table` de novo; por isso a
   promoção de soma como padrão depende desta camada.
-- Manifesto v1 não registra hash individual de cada shard. Bytes, contextos
-  e candidatos detectam troca grosseira, não adulteração com mesmo tamanho e
-  mesmas contagens. Hash por shard fica para camada posterior se necessário.
+- Manifesto v1 registra lista exata de arquivos com bytes, contextos e
+  candidatos, mas não hash individual de cada shard. Isso detecta arquivo
+  extra, ausente ou truncado, não adulteração com mesmo tamanho e mesmas
+  contagens. Hash por shard fica para camada posterior se necessário.
 - Adoção prova conjunto completo de chaves e amostra de distribuições, não
   igualdade de todas as distribuições. A amostra padrão é 10.000 chaves.
 - Hash do GGUF protege contra parear consolidado com outro modelo, mas custa
