@@ -685,6 +685,12 @@ fn main() {
     g.explore_snn = cfg.explore_snn;
     g.hier.clause.soma_duplicatas_contexto = cfg.soma_duplicatas_contexto;
     g.hier.clause.trunca_fronteira_clausula = cfg.trunca_fronteira_clausula;
+    g.hier.clause.lex_pontuacao_fronteira = g
+        .form_to_id
+        .iter()
+        .filter(|(forma, _)| matches!(forma.as_str(), "." | "," | ";" | ":"))
+        .map(|(_, &(id, _))| id)
+        .collect();
     if let Err(e) = g.hier.clause.aplicar_escala_lambda(cfg.escala_lambda_ordem1, cfg.escala_lambda_ordem2, cfg.escala_lambda_ordens3a9) {
         eprintln!("erro: {e}");
         std::process::exit(2);
