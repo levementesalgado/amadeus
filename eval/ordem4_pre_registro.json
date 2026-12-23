@@ -1,0 +1,121 @@
+{
+  "artefatos": {
+    "corpus_manifest_sha256": "2c8a576b7549079e2ff7875e7c75da87194c012f3dd0a0872303f327c0a11eb0",
+    "dump": "ptwiki-20261101-pages-articles.xml.bz2",
+    "dump_bytes": 2788031744,
+    "dump_md5_publicado": "ee3ac0cd5e52186fd5a0f7e52f9592d4",
+    "dump_sha1_publicado": "e6c50159d52793453c20a69b0d638ef30b477d55",
+    "dump_sha256": "e05ee950216eca655ca47f56512f64e98159e1ab44446049ac111020c2d49bae",
+    "split_sha256": "e9248d8e502882285e16a2c400dccaa98cf1cf56142da9607eeeafa3d3e1f9ec",
+    "v11_gguf_sha256": "ceff9e279ba04074b1504973b160d4df5e46a93f108b62e104b9efdad9763f50",
+    "v12_gguf_sha256": "a14c44dcd1fbb3eb0463523e7a4ce961d85296fa36528ea5a450b58232191514"
+  },
+  "base_main": "500eebda378c51684d396dcf2a655cd49ecc26e9",
+  "condicoes": [
+    "baseline_historico",
+    "soma_fontes",
+    "soma_e_trunca",
+    "consolidado_e_trunca",
+    "finalista"
+  ],
+  "criterios_decisao": {
+    "nao_propor": "H1 ou H2 falha materialmente; nenhum padrao novo e proposto com base nesta ordem",
+    "promocao_nesta_ordem": "nenhuma; padrao nao muda sem decisao separada de Mateus",
+    "propor_promocao_completa": "H1, H2, H3 e finalista passam nos dois modelos; autoriza propor em decisao separada soma, truncamento, consolidacao e finalista, ainda condicionado a julgamento humano e julgamento cego pendente",
+    "propor_sem_finalista": "H1, H2 e H3 passam mas finalista falha; autoriza propor soma, truncamento e consolidacao, nao os parametros da finalista"
+  },
+  "data": "2026-12-22",
+  "emenda_antes_selecao": {
+    "data": "2026-12-22",
+    "motivo": "clarificar pool e normalizacao antes de selecionar qualquer artigo",
+    "normalizacao_texto": "NFKD sem acentos, minusculas, palavras alfanumericas separadas por espaco",
+    "normalizacao_titulo": "NFKD sem acentos, minusculas, nao alfanumerico vira espaco, espacos colapsados",
+    "pool": "3000 menores hashes entre namespace 0, sem redirect, filtro textual aprovado e titulo nao excluido; hash exato e near-duplicate sao rejeicoes na aceitacao em ordem"
+  },
+  "endpoint_primario": "delta pareado de NLL do token ouro na distribuicao clause crua sem GRAPH, media igual por artigo, bootstrap pareado por artigo com 10000 reamostragens seed 20261224",
+  "equivalencia_desligado": "binario da branch sem flags novas contra binario da main base, v11, 12 prompts, seed 7, n 60, SNN pura, ctx, cascata, fatorado e duas fases",
+  "geracao": {
+    "condicoes": [
+      "baseline",
+      "soma",
+      "consolidado",
+      "soma_e_trunca",
+      "consolidado_e_trunca",
+      "finalista"
+    ],
+    "controle_negativo": "SNN pura baseline e soma, seed 7",
+    "explore": 0.0,
+    "limite": "metrica automatica nao prova coerencia nem substitui julgamento humano",
+    "modo_primario": "--ctx 1.0",
+    "n": 60,
+    "prompts": "12 prompts de desenvolvimento e 6 sondas das ordens anteriores",
+    "seeds": [
+      7,
+      101,
+      1009
+    ]
+  },
+  "hipotese_unica_finalista": {
+    "contraste": "finalista contra soma_e_trunca historico support 500 poda 2 peso 0.10 lambda historico",
+    "definicao": "soma de fontes e truncamento de fronteira, support 100, poda 0.9999, peso de unigrama 0.10, escala lambda ordem1 1, ordem2 2, ordens3a9 2 renormalizada por faixa",
+    "negativo": "delta maior que -0.01, Holm maior ou igual a 0.05 ou NLL legado em direcao oposta em qualquer modelo refuta promocao da finalista com base nesta ordem",
+    "previsao": "delta medio por artigo menor ou igual a -0.01 nats/token nos dois modelos, Holm menor que 0.05 nos dois e NLL legado na mesma direcao"
+  },
+  "hipoteses_mecanismo": [
+    {
+      "contraste": "soma contra baseline historico",
+      "id": "H1_soma_limpa",
+      "negativo": "delta maior que -0.01 ou intervalo cruzando zero em qualquer modelo refuta replicacao material limpa",
+      "previsao": "delta menor ou igual a -0.05 nos dois modelos e Holm menor que 0.05"
+    },
+    {
+      "contraste": "soma_e_trunca contra soma",
+      "id": "H2_truncamento_limpo",
+      "negativo": "delta maior que -0.002 ou direcao oposta refuta truncamento como candidato",
+      "previsao": "delta menor ou igual a -0.01 nos dois modelos e Holm menor que 0.05"
+    },
+    {
+      "contraste": "consolidado_e_trunca contra soma_e_trunca",
+      "id": "H3_consolidacao_equivalente",
+      "negativo": "delta absoluto maior que 0.005 refuta equivalencia pratica",
+      "previsao": "delta absoluto menor ou igual a 0.001 nos dois modelos"
+    }
+  ],
+  "multiplicidade": "Holm por modelo nos tres contrastes primarios soma contra baseline, soma_e_trunca contra soma e finalista contra soma_e_trunca; consolidacao e equivalencia por margem, fora da familia de p",
+  "pergunta": "Soma de fontes, truncamento de fronteira, consolidacao e a finalista unica da Ordem 3 replicam em artigos ptwiki novos, nunca treinados, nunca usados em bandas e sem sobreposicao verificavel com o corpus regenerado?",
+  "proibicoes": [
+    "nao abrir chave cega",
+    "nao usar amostras cegas",
+    "nao retreinar",
+    "nao trocar chave",
+    "nao promover padrao nesta ordem",
+    "nao apagar resultado negativo",
+    "nao versionar GGUF, shards, corpus, dump ou pacote cego",
+    "nao sobrescrever artefatos originais"
+  ],
+  "recorte_limpo": {
+    "artigos_alvo": 144,
+    "compilacao": "somente inventario persistido, OOV como fronteira de segmento, sem criar id novo",
+    "elegibilidade": "namespace 0, sem redirect, limpeza e filtro textual is_low_textual de tools/resample_dump.py, texto limpo nao vazio",
+    "exclusoes": [
+      "titulo normalizado presente em qualquer documento do manifesto do corpus regenerado ou nos titulos ptwiki amostrados",
+      "hash exato do texto limpo normalizado presente no corpus regenerado",
+      "near-duplicate contra qualquer documento do corpus regenerado: Jaccard de shingles de 8 palavras maior ou igual a 0.50 ou contencao do menor conjunto maior ou igual a 0.70",
+      "near-duplicate contra artigo ja selecionado pelos mesmos limiares",
+      "sobreposicao com treino, held-out, excluidos e Ordens 1 a 3 por titulo, hash exato e near-duplicate contra o corpus completo do manifesto"
+    ],
+    "fonte": "dump local ptwiki-20261101-pages-articles.xml.bz2, mesmo dump da amostragem regenerada",
+    "limites": [
+      "formas lexicais comuns podem estar no inventario por outros documentos; limpeza e do artigo e de sua sobreposicao verificavel, nao de cada forma",
+      "near-duplicate por shingles nao prova ausencia de parafrase, traducao, trecho curto ou mesma entidade",
+      "Carolina wik pode conter texto derivado de Wikipedia; exclusao usa todos os 6021 documentos do manifesto, nao so os 3000 ptwiki",
+      "se 144 nao passarem, usar maior recorte defensavel e declarar, sem relaxar limiar depois de ver resultado"
+    ],
+    "ordem_aplicacao": "ordenar pool por hash de selecao e aceitar em ordem ate 144, registrando motivo de cada rejeicao no pool examinado",
+    "ordenacao_candidatos": "sha256(seed, page_id, titulo normalizado) crescente entre elegiveis",
+    "pool_candidatos": 3000,
+    "seed_selecao": 20261224,
+    "teto_tokens_brutos_artigo": 1500
+  },
+  "versao": 1
+}
