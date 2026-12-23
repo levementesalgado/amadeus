@@ -22,10 +22,10 @@ def coletar(args):
     conjuntos = {"desenvolvimento": args.prompts_dev, "novos": args.prompts_novos}
     # processo -> condições derivadas
     processos = {
-        "base": ([], 24, ["padrao_atual", "sequencia_reranqueio"]),
-        "feixe": (["--coerencia-feixe-curto"], 3, ["feixe_curto"]),
-        "estado": (["--coerencia-estado-entidades"], 3, ["estado_entidades"]),
-        "feixe_estado": (["--coerencia-feixe-curto", "--coerencia-estado-entidades"], 24, ["feixe_estado", "sequencia_feixe_estado"]),
+        "base": ([], 8, ["padrao_atual", "sequencia_reranqueio"]),
+        "feixe": (["--coerencia-feixe-curto"], 1, ["feixe_curto"]),
+        "estado": (["--coerencia-estado-entidades"], 1, ["estado_entidades"]),
+        "feixe_estado": (["--coerencia-feixe-curto", "--coerencia-estado-entidades"], 8, ["feixe_estado", "sequencia_feixe_estado"]),
     }
     tarefas = []
     for conjunto, arquivo in conjuntos.items():
@@ -62,15 +62,15 @@ def coletar(args):
             return r
         for cond in conds:
             if cond.startswith("sequencia"):
-                for g in range(3):
+                for g in range(1):
                     grupo = list(range(g*8, g*8+8))
                     melhor = max(grupo, key=lambda i: escore(p, textos[i]))
                     regs.append(reg(cond, g, melhor, parede))
             elif cond in ("padrao_atual", "feixe_estado"):
-                for rep_saida in range(3):
+                for rep_saida in range(1):
                     regs.append(reg(cond, rep_saida, rep_saida, parede if cond=="feixe_estado" else parede/8))
             else:
-                for rep_saida in range(3):
+                for rep_saida in range(1):
                     regs.append(reg(cond, rep_saida, rep_saida, parede))
         return regs
     saida = Path(args.saida); saida.parent.mkdir(parents=True, exist_ok=True); feitos = 0
