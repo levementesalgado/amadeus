@@ -3425,12 +3425,26 @@ impl TripleGrammar {
         let ctx_count = self.hier.clause.table.len();
         if let Some(dir) = self.shard_dir.clone().map(std::path::PathBuf::from) {
             if dir.is_dir() {
+                // Manifesto consolidado é contrato de formato: schema,
+                // contagens e hash do GGUF divergentes são erro claro,
+                // nunca WARN com fallback para leitura legada, porque
+                // fallback somaria pending e table já embutidos.
+                let manifesto = crate::amadeus_m::shard::ler_manifesto_consolidado(&dir)?;
+                if let Some(manifesto) = &manifesto {
+                    manifesto.validar_modelo(std::path::Path::new(path))?;
+                }
                 match self.hier.clause.attach_shards(&dir) {
                     Ok(n) if n > 0 => eprintln!(
-                        "  CUBO clause: {n} contextos anexados de {} (+{ctx_count} no blob)",
-                        dir.display()
+                        "  CUBO clause: {n} contextos anexados de {} (+{ctx_count} no blob{})",
+                        dir.display(),
+                        if manifesto.is_some() {
+                            "; consolidado com marcador, pending/table não somam de novo"
+                        } else {
+                            ""
+                        }
                     ),
                     Ok(_) => {}
+                    Err(e) if manifesto.is_some() => return Err(e),
                     Err(e) => eprintln!("  WARN: shards em {}: {e}", dir.display()),
                 }
                 if self.hier_shards_opt_in {

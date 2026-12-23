@@ -244,6 +244,10 @@ pub struct HyperCube {
     /// gerados podem ter morph amostrado incompativel e punct zerado;
     /// sem esta lista a flag de truncamento nao enxergaria a fronteira.
     pub lex_pontuacao_fronteira: HashSet<u32>,
+    /// Marcador de diretório clause consolidado anexado. Quando presente,
+    /// os shards já embutem pending e table do GGUF de origem; a consulta
+    /// não soma essas fontes de novo. Ausência é legado.
+    pub manifesto_consolidado: Option<crate::amadeus_m::shard::ManifestoConsolidado>,
 }
 
 /// Diagnóstico de massa da distribuição crua do CUBO, antes da
@@ -364,6 +368,7 @@ impl HyperCube {
             soma_duplicatas_contexto: false,
             trunca_fronteira_clausula: false,
             lex_pontuacao_fronteira: HashSet::new(),
+            manifesto_consolidado: None,
             freeze_lambda: std::env::var("AMADEUS_FREEZE_LAMBDA").is_ok_and(|v| v == "1"),
         }
     }
@@ -392,6 +397,10 @@ impl HyperCube {
             min_support: Some(self.min_support),
             min_cand_count: Some(self.min_cand_count),
         }
+    }
+
+    pub fn clause_consolidado(&self) -> bool {
+        self.manifesto_consolidado.is_some()
     }
 
     fn lambda_faixa(&self, n: usize, faixa: usize) -> f32 {
@@ -492,7 +501,9 @@ impl HyperCube {
                 let mut merged: HashMap<u32, f64> = HashMap::new();
                 type FonteChave = (String, Option<usize>, Vec<(u32, f32)>);
                 let mut fontes: Vec<FonteChave> = Vec::new();
-                if let Some(view) = self.pending.get(chave_ctx) {
+                if !self.clause_consolidado()
+                    && let Some(view) = self.pending.get(chave_ctx)
+                {
                     fontes.push(("pending".into(), None, view.items.iter().map(|c| (c.lex, c.count())).collect()));
                 }
                 if let Some(store) = self.shards.as_mut() {
@@ -500,7 +511,9 @@ impl HyperCube {
                         fontes.push(("shard".into(), Some(indice), items.iter().map(|c| (c.lex, c.count())).collect()));
                     }
                 }
-                if let Some(view) = self.table.get(chave_ctx) {
+                if !self.clause_consolidado()
+                    && let Some(view) = self.table.get(chave_ctx)
+                {
                     fontes.push(("table".into(), None, view.items.iter().map(|c| (c.lex, c.count())).collect()));
                 }
                 ordem.fontes = fontes.len();
@@ -650,6 +663,15 @@ impl HyperCube {
         dir: impl AsRef<std::path::Path>,
         prefixo: impl Into<String>,
     ) -> std::io::Result<()> {
+        let prefixo = prefixo.into();
+        if prefixo.is_empty()
+            && crate::amadeus_m::shard::ler_manifesto_consolidado(dir.as_ref())?.is_some()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "diretório clause consolidado é somente leitura; use diretório legado para spill ou treino",
+            ));
+        }
         self.shards = Some(crate::amadeus_m::shard::ShardStore::open_com_prefixo(
             dir, prefixo,
         )?);
@@ -660,9 +682,15 @@ impl HyperCube {
     /// Carrega um modelo shardado existente. Deixa `table` vazia: a leitura
     /// passa a vir do mmap.
     pub fn load_shards(&mut self, dir: impl AsRef<std::path::Path>) -> std::io::Result<usize> {
+        let dir = dir.as_ref();
+        let manifesto = crate::amadeus_m::shard::ler_manifesto_consolidado(dir)?;
         let store = crate::amadeus_m::shard::ShardStore::open_dir(dir)?;
+        if let Some(manifesto) = &manifesto {
+            manifesto.validar_store(&store)?;
+        }
         let n = store.total_contexts();
         self.shards = Some(store);
+        self.manifesto_consolidado = manifesto;
         self.table.clear();
         Ok(n)
     }
@@ -683,10 +711,23 @@ impl HyperCube {
         dir: impl AsRef<std::path::Path>,
         prefixo: impl Into<String>,
     ) -> std::io::Result<usize> {
+        let dir = dir.as_ref();
+        let prefixo = prefixo.into();
+        let manifesto = if prefixo.is_empty() {
+            crate::amadeus_m::shard::ler_manifesto_consolidado(dir)?
+        } else {
+            None
+        };
         let store = crate::amadeus_m::shard::ShardStore::open_dir_prefixado(dir, prefixo)?;
+        if let Some(manifesto) = &manifesto {
+            manifesto.validar_store(&store)?;
+        }
         let n = store.total_contexts();
-        if n > 0 {
+        if n > 0 || manifesto.is_some() {
             self.shards = Some(store);
+        }
+        if manifesto.is_some() {
+            self.manifesto_consolidado = manifesto;
         }
         Ok(n)
     }
@@ -703,6 +744,12 @@ impl HyperCube {
 
     /// Descarrega os contextos pendentes para um shard. Sem efeito se vazio.
     pub fn flush_pending(&mut self) -> std::io::Result<Option<std::path::PathBuf>> {
+        if self.clause_consolidado() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "diretório clause consolidado é somente leitura; flush exige diretório legado e nova consolidação",
+            ));
+        }
         if self.pending.is_empty() {
             return Ok(None);
         }
@@ -770,7 +817,9 @@ impl HyperCube {
             let mut scratch = std::mem::take(&mut self.scratch);
             scratch.clear();
             let mut found = false;
-            if let Some(view) = self.pending.get(k) {
+            if !self.clause_consolidado()
+                && let Some(view) = self.pending.get(k)
+            {
                 scratch.extend_from_slice(view.items);
                 found = true;
             }
@@ -780,7 +829,9 @@ impl HyperCube {
                     found = true;
                 }
             }
-            if let Some(view) = self.table.get(k) {
+            if !self.clause_consolidado()
+                && let Some(view) = self.table.get(k)
+            {
                 let items: Vec<Candidate> = view.items.to_vec();
                 merge_sorted(&mut scratch, &items, 1.0);
                 found = true;
@@ -793,6 +844,30 @@ impl HyperCube {
             self.scratch = scratch;
             if contar { self.registrar_hit(n); }
             return Some(CandsView { items: &self.scratch, sum });
+        }
+
+        if self.clause_consolidado() {
+            // Consolidado já embute pending e table. Mesmo sem soma,
+            // a fonte é só o shard; table não é fallback e pending
+            // em RAM não entra, para não contar a mesma fonte de novo.
+            let Self {
+                shards,
+                hits,
+                hits_ordem,
+                ..
+            } = self;
+            if let Some(store) = shards.as_mut()
+                && let Some(found) = store.get_key(k)
+            {
+                if contar {
+                    *hits += 1;
+                    if n < hits_ordem.len() {
+                        hits_ordem[n] += 1;
+                    }
+                }
+                return Some(found);
+            }
+            return None;
         }
 
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -2008,5 +2083,77 @@ mod tests_otimizacao {
         assert_eq!(cube.ordem_maxima_fronteira(&history_gerada), 1);
         let cache = cube.cache_massa_token(&history, &[0, 0, 0], 30, 30.0);
         assert_eq!(cache.ordens.len(), 3);
+    }
+
+    #[test]
+    fn consolidado_com_marcador_nao_soma_pending_nem_table_de_novo() {
+        let dir = std::env::temp_dir().join(format!(
+            "amadeus-consolidado-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = [pack8d_masked(&Token7::new(10, 0), 0, DIM_ALL)];
+        let key = chave(&ctx);
+        // Consolidado: pending 20:2 + shard legado 30:3/20:1 + table 40:4
+        // já somados num registro único.
+        let registros = vec![(
+            key,
+            vec![
+                Candidate::new(20, 3.0),
+                Candidate::new(30, 3.0),
+                Candidate::new(40, 4.0),
+            ],
+        )];
+        crate::amadeus_m::shard::escrever_shard_registros(
+            &dir.join("00000.cuboshard"),
+            &registros,
+            100.0,
+        )
+        .unwrap();
+        let bytes = std::fs::metadata(dir.join("00000.cuboshard")).unwrap().len();
+        let manifesto = crate::amadeus_m::shard::ManifestoConsolidado {
+            schema: crate::amadeus_m::shard::MANIFESTO_CONSOLIDADO_SCHEMA.into(),
+            versao: crate::amadeus_m::shard::MANIFESTO_CONSOLIDADO_VERSAO,
+            inclui_pending: true,
+            inclui_table: true,
+            buckets: Some(128),
+            contextos: 1,
+            candidatos: 3,
+            bytes_shards: bytes,
+            modelo_sha256: "0".repeat(64),
+            ferramenta: "teste".into(),
+            criado_em: "2026-12-23T00:00:00Z".into(),
+            adocao: None,
+        };
+        crate::amadeus_m::shard::escrever_manifesto_consolidado(&dir, &manifesto).unwrap();
+
+        let mut cube = HyperCube::new(1);
+        cube.pending.add(key, 20, 2.0);
+        cube.table.add(key, 40, 4.0);
+        assert_eq!(cube.attach_shards(&dir).unwrap(), 1);
+        assert!(cube.clause_consolidado());
+
+        let historico = cube.lookup_ctx(&ctx).unwrap();
+        assert!((historico.sum - 10.0).abs() < 0.01);
+        assert!((historico.get(20).unwrap() - 3.0).abs() < 0.01);
+
+        cube.soma_duplicatas_contexto = true;
+        let somado = cube.lookup_ctx(&ctx).unwrap();
+        assert!((somado.sum - 10.0).abs() < 0.01, "soma={}", somado.sum);
+        assert!((somado.get(20).unwrap() - 3.0).abs() < 0.01);
+        assert!((somado.get(40).unwrap() - 4.0).abs() < 0.01);
+
+        let cache = cube.cache_massa_token(&[Token7::new(10, 0)], &[0], 40, 30.0);
+        assert_eq!(cache.ordens[0].fontes, 1);
+        assert!(!cache.ordens[0].pending_tem_chave);
+        assert!(!cache.ordens[0].table_tem_chave);
+        assert!((cache.ordens[0].soma_contexto_somado - 10.0).abs() < 0.01);
+
+        drop(cube);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
