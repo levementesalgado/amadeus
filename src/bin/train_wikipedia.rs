@@ -786,7 +786,7 @@ fn main() {
     // Os artigos held-out nunca entraram em `grammar.train` (split Fase 1).
     // Estima um vetor por faixa sobre a tabela congelada de treino — mesma
     // estimativa do `mede_fase0`, agora persistida no GGUF.
-    if !held_arts.is_empty() {
+    if !held_arts.is_empty() && std::env::var("AMADEUS_SKIP_LAMBDA_BANDS").is_err() {
         println!("▸ FASE 7.5: Estimando lambdas por faixa em held-out...");
         let mut held_ps: Vec<(Vec<Token7>, Vec<u8>)> = Vec::new();
         for text in &held_arts {
