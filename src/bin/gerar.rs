@@ -271,6 +271,7 @@ fn parse_args() -> Cfg {
                 cfg.reps = 16;
                 cfg.temp = Some(0.7);
                 cfg.explore = Some(0.0);
+                cfg.ctx = 0.75;
             }
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
