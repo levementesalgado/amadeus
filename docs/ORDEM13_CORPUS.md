@@ -31,3 +31,16 @@ v12 sem bandas, mesmos 36 prompts e reranqueio frase: dev quebras
 dev 1,083/0,000 e novos 1,167/0,028, corpus maior melhora quebras sem
 bandas, mas não prova ganho de retenção. Conclusão isolada: bandas são
 confundidor real; corpus sozinho ainda não resolve tópico.
+
+## Contra Transformer pequeno
+
+GPT 12,6M parâmetros, vocabulário palavra 16.002, contexto 256, mesmo
+ptwiki12000, split por arquivo a cada 10, 300 passos CPU, batch 32,
+held-out 8,377. Geração 36 prompts, temp 0,7, 16 candidatos e seleção
+frase: dev quebras 2,750, retenção 0,000, distinct 0,728; novos
+quebras 3,000, retenção 0,000, distinct 0,772.
+
+Contra v12 com bandas dev 1,000/0,122 e v15 sem bandas dev
+1,083/0,000, Transformer subtreinado perde nos dois. Limite central:
+300 passos em CPU não é Transformer bem treinado; resultado prova custo
+e pipeline, não teto da arquitetura.
