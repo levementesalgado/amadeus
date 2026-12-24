@@ -113,6 +113,7 @@ struct Cfg {
     representacao_entidade_inteira: bool,
     representacao_mistura_fatorado: bool,
     coerencia_parada_natural: bool,
+    coerencia_sequencia_frase: bool,
     prompt: String,
 }
 
@@ -149,7 +150,7 @@ fn uso() -> ! {
          \x20      --trunca-fronteira-clausula --sem-trunca-fronteira-clausula\n\
          \x20      --legado-clause\n\
          \x20      --coerencia-reranqueio --coerencia-portao-numero\n\
-         \x20      --coerencia-entidades --coerencia-parada-natural\n\
+         \x20      --coerencia-entidades --coerencia-parada-natural\n         \x20      --coerencia-sequencia-frase\n\
          \x20      --coerencia-portao-digito --coerencia-portao-digito-excecao\n\
          \x20      --sem-coerencia-portao-digito --sem-portao-digito\n\
          \n\
@@ -212,6 +213,7 @@ fn parse_args() -> Cfg {
         representacao_entidade_inteira: false,
         representacao_mistura_fatorado: false,
         coerencia_parada_natural: false,
+        coerencia_sequencia_frase: false,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -258,6 +260,12 @@ fn parse_args() -> Cfg {
             "--representacao-entidade-inteira" => cfg.representacao_entidade_inteira = true,
             "--representacao-mistura-fatorado" => cfg.representacao_mistura_fatorado = true,
             "--coerencia-parada-natural" => cfg.coerencia_parada_natural = true,
+            "--coerencia-sequencia-frase" => {
+                cfg.coerencia_sequencia_frase = true;
+                cfg.reps = 16;
+                cfg.temp = Some(0.7);
+                cfg.explore = Some(0.0);
+            }
             "--soma-duplicatas-contexto" => cfg.clause.ligar_soma(),
             "--sem-soma-duplicatas-contexto" => cfg.clause.desligar_soma(),
             "--trunca-fronteira-clausula" => cfg.clause.ligar_truncamento(),
@@ -695,6 +703,22 @@ fn diagnostico_bigramas(g: &TripleGrammar, lexico: &Lexico, seqs: &[Vec<Token7>]
     }
 }
 
+fn escore_sequencia_frase(prompt: &str, texto: &str) -> f64 {
+    const FUNC: &[&str] = &["a","o","e","de","da","do","das","dos","em","no","na","nos","nas","por","pelo","pela","para","com","sem","que","se","como","mais","muito","já","foi","são","ser","está","estão","ao","aos","à","às","um","uma","uns","umas"];
+    let palavras = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let prompt_ws = palavras(prompt);
+    let conteudo_prompt: std::collections::HashSet<_> = prompt_ws.iter().filter(|w| !FUNC.contains(&w.as_str())).cloned().collect();
+    let ws = palavras(texto);
+    if ws.is_empty() { return f64::NEG_INFINITY; }
+    let conjunto: std::collections::HashSet<_> = ws.iter().cloned().collect();
+    let retencao = if conteudo_prompt.is_empty() { 0.0 } else { conteudo_prompt.intersection(&conjunto).count() as f64 / conteudo_prompt.len() as f64 };
+    let sobreposicao = retencao;
+    let distinct = conjunto.len() as f64 / ws.len() as f64;
+    let frases = texto.matches(['.', '!', '?']).count().max(1) as f64;
+    let func = ws.iter().filter(|w| FUNC.contains(&w.as_str())).count() as f64 / ws.len() as f64;
+    3.0 * retencao + 2.0 * sobreposicao + distinct - 0.2 * (frases - 3.0).abs() - (func - 0.35).abs()
+}
+
 fn main() {
     let cfg = parse_args();
 
@@ -856,6 +880,7 @@ fn main() {
     // Sequências completas (semente + gerado) para o diagnóstico opcional
     // de bigramas (`AMADEUS_DIAG=1`).
     let mut seqs: Vec<Vec<Token7>> = Vec::new();
+    let mut candidatos_frase: Vec<String> = Vec::new();
 
     for rep in 0..cfg.reps {
         if cfg.reset_geracao {
@@ -938,8 +963,13 @@ fn main() {
         if let Some(out) = saida {
             let novos = out.len().saturating_sub(seed.len());
             seqs.push(out.clone());
-            println!();
-            println!("[{rep}] {}", Lexico::decompilar_desde(&mut g, &out, seed.len()));
+            let texto = Lexico::decompilar_desde(&mut g, &out, seed.len());
+            if cfg.coerencia_sequencia_frase {
+                candidatos_frase.push(texto);
+            } else {
+                println!();
+                println!("[{rep}] {texto}");
+            }
             if cfg.verboso {
                 println!("      {} tokens novos", novos);
             }
@@ -963,13 +993,23 @@ fn main() {
                 else if c > 0.0 { rara += 1; }
                 else { zero += 1; }
             }
-            if palavras > 0 {
+            if palavras > 0 && !cfg.coerencia_sequencia_frase {
                 println!(
                     "      {novos} tokens / {palavras} palavras = {:.2} tok/palavra | lastro: freq {freq} | med {med} | rara {rara} | fora {zero} | cnt médio {:.1}",
                     novos as f64 / palavras as f64,
                     soma_cnt / palavras as f64
                 );
             }
+        }
+    }
+
+    if cfg.coerencia_sequencia_frase {
+        if let Some((idx, texto)) = candidatos_frase.iter().enumerate().max_by(|a, b| {
+            escore_sequencia_frase(&cfg.prompt, a.1).partial_cmp(&escore_sequencia_frase(&cfg.prompt, b.1)).unwrap_or(std::cmp::Ordering::Equal)
+        }) {
+            println!();
+            println!("[0] {texto}");
+            println!("      reranqueio frase: candidato {idx}/{} | escore {:.3}", candidatos_frase.len(), escore_sequencia_frase(&cfg.prompt, texto));
         }
     }
 
