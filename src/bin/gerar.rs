@@ -115,6 +115,7 @@ struct Cfg {
     coerencia_parada_natural: bool,
     coerencia_sequencia_frase: bool,
     sem_bandas_lambda: bool,
+    memoria_enxuta: bool,
     prompt: String,
 }
 
@@ -216,6 +217,7 @@ fn parse_args() -> Cfg {
         coerencia_parada_natural: false,
         coerencia_sequencia_frase: false,
         sem_bandas_lambda: false,
+        memoria_enxuta: false,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -263,6 +265,7 @@ fn parse_args() -> Cfg {
             "--representacao-mistura-fatorado" => cfg.representacao_mistura_fatorado = true,
             "--coerencia-parada-natural" => cfg.coerencia_parada_natural = true,
             "--sem-bandas-lambda" => cfg.sem_bandas_lambda = true,
+            "--memoria-enxuta" => cfg.memoria_enxuta = true,
             "--coerencia-sequencia-frase" => {
                 cfg.coerencia_sequencia_frase = true;
                 cfg.reps = 16;
@@ -873,6 +876,9 @@ fn main() {
         g.exploration_rate
     );
 
+    if cfg.memoria_enxuta {
+        g.factored_deferred = None;
+    }
     let usar_snn = !cfg.sem_snn && g.snn.is_some();
     // `--dois-fases` só é alcançado sem SNN; avisar em vez de ignorar calado.
     if cfg.dois_fases && usar_snn {

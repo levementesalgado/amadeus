@@ -153,6 +153,7 @@ impl Shard {
         // SAFETY: shards são imutáveis depois de escritos; o arquivo não é
         // truncado nem reescrito enquanto o mmap existe.
         let data = unsafe { Mmap::map(&file)? };
+        let _ = data.advise(memmap2::Advice::Random);
 
         if data.len() < 20 {
             return Err(std::io::Error::new(

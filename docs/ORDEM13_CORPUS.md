@@ -44,3 +44,13 @@ Contra v12 com bandas dev 1,000/0,122 e v15 sem bandas dev
 1,083/0,000, Transformer subtreinado perde nos dois. Limite central:
 300 passos em CPU não é Transformer bem treinado; resultado prova custo
 e pipeline, não teto da arquitetura.
+
+## Memória enxuta
+
+GGUF e shards já usam mmap. RSS v12 com reranqueio frase medido em
+cerca de 1.040 MB. Flag opt-in `--memoria-enxuta` descarta fatorado
+pendente não usado e shards recebem `madvise(Random)`. Saída idêntica
+no smoke pareado; RSS caiu para 860 a 979 MB em duas rodadas, tempo
+variável por page cache. Limpar form_to_id foi rejeitado porque muda
+superfície e saída. Coerência continua vindo de bandas, temp 0,7 e
+reranqueio, sem aumentar modelo.
