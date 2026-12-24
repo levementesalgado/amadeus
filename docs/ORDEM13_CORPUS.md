@@ -20,3 +20,14 @@ Contra v12 temp 0,7 seleção frase, dev quebras 1,000 retenção 0,122 e
 novos quebras 1,333 retenção 0,083, corpus maior não trouxe ganho de
 retenção e custou artefato e tempo muito maiores. Negativo registrado,
 nenhum padrão promovido.
+
+## Ablação das bandas no v12
+
+Flag opt-in `--sem-bandas-lambda` limpa bandas do clause e fatorado.
+v12 sem bandas, mesmos 36 prompts e reranqueio frase: dev quebras
+1,333, retenção 0,035, distinct 0,825; novos quebras 1,333, retenção
+0,000, distinct 0,800. Contra v12 com bandas, dev 1,000/0,122 e novos
+1,333/0,083, bandas importam para retenção. Contra v15 sem bandas,
+dev 1,083/0,000 e novos 1,167/0,028, corpus maior melhora quebras sem
+bandas, mas não prova ganho de retenção. Conclusão isolada: bandas são
+confundidor real; corpus sozinho ainda não resolve tópico.

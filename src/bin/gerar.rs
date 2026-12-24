@@ -114,6 +114,7 @@ struct Cfg {
     representacao_mistura_fatorado: bool,
     coerencia_parada_natural: bool,
     coerencia_sequencia_frase: bool,
+    sem_bandas_lambda: bool,
     prompt: String,
 }
 
@@ -214,6 +215,7 @@ fn parse_args() -> Cfg {
         representacao_mistura_fatorado: false,
         coerencia_parada_natural: false,
         coerencia_sequencia_frase: false,
+        sem_bandas_lambda: false,
         prompt: String::new(),
     };
     let mut partes: Vec<String> = Vec::new();
@@ -260,6 +262,7 @@ fn parse_args() -> Cfg {
             "--representacao-entidade-inteira" => cfg.representacao_entidade_inteira = true,
             "--representacao-mistura-fatorado" => cfg.representacao_mistura_fatorado = true,
             "--coerencia-parada-natural" => cfg.coerencia_parada_natural = true,
+            "--sem-bandas-lambda" => cfg.sem_bandas_lambda = true,
             "--coerencia-sequencia-frase" => {
                 cfg.coerencia_sequencia_frase = true;
                 cfg.reps = 16;
@@ -783,6 +786,12 @@ fn main() {
         eprintln!(
             "  aviso: --legado-clause sobre consolidado com marcador não recria leitura parcial; reversão fiel exige diretório legado"
         );
+    }
+    if cfg.sem_bandas_lambda {
+        g.hier.clause.lambdas_by_band = None;
+        if let Some(f) = g.factored.as_mut() {
+            for v in f.views.iter_mut() { v.lambdas_by_band = None; }
+        }
     }
     g.rng = fastrand::Rng::with_seed(cfg.seed);
     g.hier.seed(cfg.seed);
